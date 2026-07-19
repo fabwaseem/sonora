@@ -190,6 +190,7 @@ function setVersions(next) {
   const confPath = path.join(root, "src-tauri", "tauri.conf.json");
   const cargoPath = path.join(root, "src-tauri", "Cargo.toml");
   const runtimeVersionPath = path.join(root, "runtime", "VERSION");
+  const pyprojectPath = path.join(root, "runtime", "backend", "pyproject.toml");
 
   const pkg = readJson(pkgPath);
   pkg.version = next;
@@ -204,6 +205,12 @@ function setVersions(next) {
   fs.writeFileSync(cargoPath, cargo);
 
   fs.writeFileSync(runtimeVersionPath, `${next}\n`);
+
+  if (fs.existsSync(pyprojectPath)) {
+    let pyproject = fs.readFileSync(pyprojectPath, "utf8");
+    pyproject = pyproject.replace(/^version\s*=\s*"[^"]+"/m, `version = "${next}"`);
+    fs.writeFileSync(pyprojectPath, pyproject);
+  }
 
   console.log(`Version → ${next}`);
 }
@@ -372,6 +379,7 @@ function assertCleanEnough(skipGit) {
         "src-tauri/Cargo.toml",
         "src-tauri/Cargo.lock",
         "runtime/VERSION",
+        "runtime/backend/pyproject.toml",
       ].includes(file);
     });
   if (noisy.length) {
@@ -493,6 +501,7 @@ function main() {
         "src-tauri/tauri.conf.json",
         "src-tauri/Cargo.toml",
         "runtime/VERSION",
+        "runtime/backend/pyproject.toml",
       ]);
       const staged = runCapture("git", ["diff", "--cached", "--name-only"]);
       if (staged) {

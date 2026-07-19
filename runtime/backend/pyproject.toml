@@ -1,7 +1,7 @@
 [project]
-name = "vibevoice-backend"
+name = "sonora-backend"
 version = "0.3.3"
-description = "FastAPI backend for local VibeVoice-1.5B TTS"
+description = "FastAPI backend for Sonora — local multi-engine TTS"
 requires-python = ">=3.10"
 dependencies = [
     "transformers>=4.51.0",
