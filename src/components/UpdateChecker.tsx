@@ -60,11 +60,16 @@ export function UpdateChecker() {
   }
 
   const percentLabel = formatPercent(progress?.percent ?? null);
+  const isWindowsInstall = /windows/i.test(navigator.userAgent);
   const phaseLabel =
     progress?.phase === "installing"
-      ? "Installing…"
+      ? isWindowsInstall
+        ? "Opening installer…"
+        : "Installing…"
       : progress?.phase === "done"
-        ? "Restarting…"
+        ? isWindowsInstall
+          ? "Installer should open…"
+          : "Restarting…"
         : percentLabel
           ? `Downloading ${percentLabel}`
           : progress
@@ -74,7 +79,9 @@ export function UpdateChecker() {
   const detailLine = (() => {
     if (!progress) return null;
     if (progress.phase === "installing" || progress.phase === "done") {
-      return "Applying update…";
+      return isWindowsInstall
+        ? "A setup window should appear — finish it to update."
+        : "Applying update…";
     }
     const parts: string[] = [];
     if (progress.total) {

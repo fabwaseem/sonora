@@ -1,5 +1,6 @@
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { api } from "@/lib/api";
 
 export type UpdateOffer = {
   version: string;
@@ -18,6 +19,10 @@ export type UpdateProgress = {
 };
 
 const PROGRESS_TICK_MS = 1000;
+
+function isWindows(): boolean {
+  return /windows/i.test(navigator.userAgent);
+}
 
 /** Quiet network / missing-release errors on launch. */
 function isBenignCheckError(message: string) {
@@ -82,6 +87,13 @@ export async function installUpdateAndRelaunch(
     }
   };
 
+  // Stop the Python backend first so the NSIS installer can replace files.
+  try {
+    await api.stopBackend();
+  } catch {
+    /* not running */
+  }
+
   await update.downloadAndInstall((event: DownloadEvent) => {
     if (event.event === "Started") {
       downloaded = 0;
@@ -105,6 +117,13 @@ export async function installUpdateAndRelaunch(
   });
 
   emit("done", true);
+
+  // Windows: Tauri quits and launches the NSIS installer. Calling relaunch()
+  // here races with the installer (especially passive /R) and can reopen the
+  // old locked binary so the update never finishes. Let NSIS start the new app.
+  if (isWindows()) {
+    return;
+  }
   await relaunch();
 }
 
@@ -125,7 +144,9 @@ export async function checkForAppUpdate(interactive: boolean): Promise<string> {
     }
 
     await installUpdateAndRelaunch(offer.update);
-    return "Update installed. Restarting…";
+    return isWindows()
+      ? "Installer opening — finish the prompts to update."
+      : "Update installed. Restarting…";
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     if (!interactive && isBenignCheckError(message)) return "";
