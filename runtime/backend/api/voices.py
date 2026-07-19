@@ -66,7 +66,7 @@ def export_voices_zip(reg: VoiceRegistry = Depends(get_voice_registry)) -> Strea
         buf,
         media_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="voice-studio-voices.zip"'
+            "Content-Disposition": 'attachment; filename="sonora-voices.zip"'
         },
     )
 

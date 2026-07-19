@@ -2,8 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowClockwise,
   Copy,
+  DownloadSimple,
+  HardDrives,
+  Sparkle,
   WarningCircle,
-  Waveform,
+  WifiHigh,
   WifiSlash,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
@@ -31,7 +34,6 @@ function formatElapsed(sec: number): string {
 function friendlyMessage(phase: string, message: string): string {
   const mapped = PHASE_COPY[phase];
   if (!message.trim()) return mapped ?? "Working…";
-  // Prefer our friendly phase label when the backend message is technical.
   const technical =
     /venv|uv\.|torch|cuda|cu\d{2,3}|GPU detection|pip |site-packages|traceback|\\\\|\/backend\//i.test(
       message,
@@ -40,8 +42,13 @@ function friendlyMessage(phase: string, message: string): string {
   return message;
 }
 
+export type SetupIntroMode = "first" | "continue" | "repair";
+
 interface SetupWizardProps {
   running: boolean;
+  /** Waiting for the user to start — no install has begun yet. */
+  awaitingStart: boolean;
+  introMode?: SetupIntroMode;
   percent: number;
   phase: string;
   message: string;
@@ -53,12 +60,95 @@ interface SetupWizardProps {
   launchFailed?: boolean;
   /** Blocked before install because there is no network. */
   offline?: boolean;
+  onStart: () => void;
   onRetry: () => void;
   onStartFresh: () => void;
 }
 
+const INTRO: Record<
+  SetupIntroMode,
+  {
+    title: string;
+    subtitle: string;
+    cta: string;
+    steps: { icon: typeof HardDrives; label: string; detail: string }[];
+  }
+> = {
+  first: {
+    title: "Let’s set up your studio",
+    subtitle:
+      "Sonora needs a one-time install on this computer. It usually takes a few minutes and needs the internet.",
+    cta: "Set up Sonora",
+    steps: [
+      {
+        icon: HardDrives,
+        label: "Prepare this computer",
+        detail: "Installs the tools Sonora uses to create voices.",
+      },
+      {
+        icon: DownloadSimple,
+        label: "Download a voice model",
+        detail: "About 350 MB — kept on your machine for offline use.",
+      },
+      {
+        icon: Sparkle,
+        label: "Open your studio",
+        detail: "When it’s done, everything runs privately on this device.",
+      },
+    ],
+  },
+  continue: {
+    title: "Almost ready",
+    subtitle:
+      "Most of the setup is already done. One more step downloads the voice model so you can start speaking.",
+    cta: "Continue setup",
+    steps: [
+      {
+        icon: DownloadSimple,
+        label: "Finish the voice model",
+        detail: "A short download — then your studio opens.",
+      },
+      {
+        icon: WifiHigh,
+        label: "Stay connected",
+        detail: "You’ll need the internet until this step finishes.",
+      },
+      {
+        icon: Sparkle,
+        label: "Then you’re offline-ready",
+        detail: "After this, Sonora works without the internet.",
+      },
+    ],
+  },
+  repair: {
+    title: "Let’s start fresh",
+    subtitle:
+      "A previous setup didn’t finish. We’ll clear the incomplete install and set everything up again. Your downloaded voice models are kept.",
+    cta: "Start setup",
+    steps: [
+      {
+        icon: HardDrives,
+        label: "Clean up the incomplete install",
+        detail: "Removes leftover pieces so setup can run cleanly.",
+      },
+      {
+        icon: DownloadSimple,
+        label: "Install what Sonora needs",
+        detail: "Same one-time setup as a new computer.",
+      },
+      {
+        icon: Sparkle,
+        label: "Open your studio",
+        detail: "When it’s done, you’re ready to create.",
+      },
+    ],
+  },
+};
+
 export function SetupWizard({
   running,
+  awaitingStart,
+  introMode = "first",
   percent,
   phase,
   message,
@@ -68,6 +158,7 @@ export function SetupWizard({
   continueSetup = false,
   launchFailed = false,
   offline = false,
+  onStart,
   onRetry,
   onStartFresh,
 }: SetupWizardProps) {
@@ -79,29 +170,35 @@ export function SetupWizard({
     [phase, message],
   );
 
+  const intro = INTRO[introMode];
+
   const title = error
     ? offline
       ? "You’re offline"
       : launchFailed
         ? "Couldn’t open your studio"
         : "Setup couldn’t finish"
-    : continueSetup
-      ? "Finishing setup"
-      : "Setting up your studio";
+    : awaitingStart
+      ? intro.title
+      : continueSetup
+        ? "Finishing setup"
+        : "Setting up your studio";
 
   const subtitle = error
     ? offline
-      ? "Setup needs the internet to download Python packages and the voice model. Connect, then try again."
+      ? "Setup needs the internet to download what Sonora needs. Connect, then try again."
       : launchFailed
         ? "Setup looks complete, but the studio didn’t start. Copy the logs if you need help, then try again."
         : "Something went wrong. You can copy the logs to share, try again, or start fresh."
-    : continueSetup
-      ? "Your environment is ready — downloading the voice model now."
-      : "This only happens once. We’ll install everything Voice Studio needs on this computer.";
+    : awaitingStart
+      ? intro.subtitle
+      : continueSetup
+        ? "Your environment is ready — downloading the voice model now."
+        : "This only happens once. Hang tight while we finish.";
 
   const copyLogs = async () => {
     const header = [
-      "Voice Studio setup logs",
+      "Sonora setup logs",
       `phase=${phase} percent=${percent}`,
       error ? `error=${error}` : null,
       "---",
@@ -134,7 +231,6 @@ export function SetupWizard({
     }
   };
 
-  // Keep progress bar from looking frozen at 0 while bootstrapping.
   const displayPercent = running
     ? Math.min(99, Math.max(percent || 1, 1))
     : error
@@ -167,16 +263,19 @@ export function SetupWizard({
               />
             )
           ) : (
-            <Waveform
-              size={26}
-              weight="bold"
-              className="text-[var(--color-accent)]"
+            <img
+              src="/logo.svg"
+              alt=""
+              width={56}
+              height={56}
+              className="h-14 w-14 rounded-[18px]"
+              draggable={false}
             />
           )}
         </div>
 
         <div className="mb-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--color-faint)]">
-          Voice Studio
+          Sonora
         </div>
 
         <h1 className="text-balance text-[22px] font-semibold tracking-[-0.02em] text-[var(--color-fg)]">
@@ -187,7 +286,41 @@ export function SetupWizard({
           {subtitle}
         </p>
 
-        {!error ? (
+        {awaitingStart && !error ? (
+          <div className="mt-8 w-full space-y-5">
+            <ul className="space-y-2.5 text-left">
+              {intro.steps.map((step) => {
+                const Icon = step.icon;
+                return (
+                  <li
+                    key={step.label}
+                    className="flex gap-3 rounded-[14px] border border-[var(--color-border)] bg-[var(--color-surface)]/80 px-3.5 py-3"
+                  >
+                    <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
+                      <Icon size={16} weight="bold" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-[13px] font-medium text-[var(--color-fg)]">
+                        {step.label}
+                      </span>
+                      <span className="mt-0.5 block text-[12px] leading-relaxed text-[var(--color-muted)]">
+                        {step.detail}
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+
+            <Button size="lg" className="w-full" onClick={onStart}>
+              {intro.cta}
+            </Button>
+
+            <p className="text-[11px] text-[var(--color-faint)]">
+              Needs a network connection · only once on this computer
+            </p>
+          </div>
+        ) : !error ? (
           <>
             <div
               className="boot-wave mt-8 flex h-8 items-end justify-center gap-1.5"
@@ -221,7 +354,7 @@ export function SetupWizard({
               </div>
               <p className="mt-2 text-[11px] text-[var(--color-faint)]">
                 {running
-                  ? `${formatElapsed(elapsedSec)} elapsed · needs a network connection`
+                  ? `${formatElapsed(elapsedSec)} elapsed · keep this window open`
                   : "Needs a network connection · one-time setup"}
               </p>
             </div>

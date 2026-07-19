@@ -1,4 +1,4 @@
-# Voice Studio Desktop
+# Sonora
 
 Windows desktop app by [@fabwaseem](https://github.com/fabwaseem) — **Tauri 2** UI + managed local **Python** backend. Fully offline multi-engine text-to-speech.
 
@@ -27,12 +27,21 @@ Host Python is only needed to bootstrap setup; the app itself runs on uv-managed
 ## Develop
 
 ```bash
-cd voice-studio-desktop
 pnpm install
 pnpm desktop
 ```
 
 First launch opens the setup wizard. When setup finishes, the studio UI loads against `http://127.0.0.1:8880`.
+
+## Icons
+
+Brand source: `assets/brand/logo.svg`
+
+```bash
+pnpm icons
+```
+
+Writes Tauri icons under `src-tauri/icons/` plus `public/logo.svg` and `public/favicon.png`.
 
 ## Build installer
 
@@ -44,24 +53,23 @@ NSIS output lands under `src-tauri/target/release/bundle/nsis/`.
 
 ## Production releases / auto-update
 
-Signed builds + Tauri auto-update (same pattern as Snipshot):
-
 ```bash
 pnpm release -- --bump patch --notes "What changed"
 ```
 
-See [docs/RELEASING.md](docs/RELEASING.md). Installers publish to public [`fabwaseem/voice-studio-releases`](https://github.com/fabwaseem/voice-studio-releases).
+See [docs/RELEASING.md](docs/RELEASING.md). Installers publish to public [`fabwaseem/sonora-releases`](https://github.com/fabwaseem/sonora-releases).
 
 The installer embeds the Python backend sources + built-in voices. On first launch the runtime is staged into AppData (venv / models stay local and are preserved across app updates).
 
 ## Layout
 
 ```
-voice-studio-desktop/
+sonora/
+  assets/brand/        # logo.svg (source of truth)
   src/                 # Tauri UI (setup + studio)
   src-tauri/           # Rust: setup + backend process manager
-  scripts/             # desktop_setup.py (NDJSON progress)
-  runtime/             # Vendored backend + tools (no frontend/)
+  scripts/             # desktop_setup.py, icons, release
+  runtime/             # Vendored backend + tools
 ```
 
 ## Credit

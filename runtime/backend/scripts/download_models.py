@@ -1,4 +1,4 @@
-"""Voice Studio model downloader.
+"""Sonora model downloader.
 
 Pre-fetches selected TTS model weights into the project-local HF cache
 (``backend/models/``). Run inside the venv:
@@ -103,7 +103,7 @@ def list_catalog() -> list[dict[str, str]]:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(
         prog="download_models",
-        description="Voice Studio — model downloader",
+        description="Sonora — model downloader",
     )
     p.add_argument(
         "--models",

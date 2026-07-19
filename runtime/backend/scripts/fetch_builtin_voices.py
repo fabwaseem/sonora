@@ -281,7 +281,7 @@ CATALOG: list[dict[str, str]] = [
 
 
 def _download(url: str, dest: Path) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": "voice-studio/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "sonora/1.0"})
     with urllib.request.urlopen(req, timeout=120) as resp, dest.open("wb") as out:
         out.write(resp.read())
 

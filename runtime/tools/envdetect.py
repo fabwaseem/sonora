@@ -1,4 +1,4 @@
-"""Stdlib-only environment detection for the Voice Studio launcher.
+"""Stdlib-only environment detection for the Sonora launcher.
 
 Imported by ``studio.py`` BEFORE any venv exists, so it must not import
 any third-party package.

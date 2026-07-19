@@ -1,12 +1,12 @@
-# Releasing Voice Studio
+# Releasing Sonora
 
-Voice Studio keeps **source private** (`fabwaseem/voice-studio-desktop`) and publishes
-signed installers + updater manifests to **public** `fabwaseem/voice-studio-releases`.
+Sonora keeps **source private** (`fabwaseem/sonora`) and publishes
+signed installers + updater manifests to **public** `fabwaseem/sonora-releases`.
 
 ```
-voice-studio-desktop  (private)  →  pnpm release  (signed build + latest.json)
+sonora  (private)  →  pnpm release  (signed build + latest.json)
         │
-        └── uploads to →  voice-studio-releases  (public)
+        └── uploads to →  sonora-releases  (public)
                               └── latest.json  ← app auto-update endpoint
 ```
 
@@ -16,8 +16,8 @@ App updates are handled by **Tauri updater** only (no Python/backend self-update
 
 | Piece | Value |
 |-------|--------|
-| Endpoint | `https://github.com/fabwaseem/voice-studio-releases/releases/latest/download/latest.json` |
-| Signing key | `%USERPROFILE%\.tauri\voice-studio.key` |
+| Endpoint | `https://github.com/fabwaseem/sonora-releases/releases/latest/download/latest.json` |
+| Signing key | `%USERPROFILE%\.tauri\sonora.key` |
 | Public key | `tauri.conf.json` → `plugins.updater.pubkey` |
 | Launch UX | Banner ~1.5s after start |
 | Manual UX | Model manager → Check for updates |
@@ -27,7 +27,7 @@ App updates are handled by **Tauri updater** only (no Python/backend self-update
 Already done on this machine. If you need a new key:
 
 ```bash
-pnpm tauri signer generate -w %USERPROFILE%\.tauri\voice-studio.key
+pnpm tauri signer generate -w %USERPROFILE%\.tauri\sonora.key
 ```
 
 Paste the printed **public** key into `src-tauri/tauri.conf.json` → `plugins.updater.pubkey`.  
@@ -40,7 +40,7 @@ Paste the printed **public** key into `src-tauri/tauri.conf.json` → `plugins.u
 `.env` (gitignored):
 
 ```env
-RELEASES_GITHUB_TOKEN=ghp_…   # Contents: write on voice-studio-releases
+RELEASES_GITHUB_TOKEN=ghp_…   # Contents: write on sonora-releases
 ```
 
 ### Cut a release
@@ -54,8 +54,8 @@ This will:
 1. Bump versions in `package.json` / `tauri.conf.json` / `Cargo.toml` / `runtime/VERSION`
 2. Build a **signed** NSIS installer + `.nsis.zip` updater package
 3. Write `latest.json` (signature + download URL)
-4. Commit + tag on **voice-studio-desktop**, push
-5. Create the GitHub Release on **voice-studio-releases** and upload:
+4. Commit + tag on **sonora**, push
+5. Create the GitHub Release on **sonora-releases** and upload:
    - setup `.exe` (+ `.sig`)
    - updater `.nsis.zip` (+ `.sig`)
    - `latest.json`

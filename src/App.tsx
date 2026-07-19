@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BootScreen } from "@/components/BootScreen";
 import { TitleBar } from "@/components/TitleBar";
-import { SetupWizard } from "@/components/SetupWizard";
+import {
+  SetupWizard,
+  type SetupIntroMode,
+} from "@/components/SetupWizard";
 import { StudioShell } from "@/components/StudioShell";
 import { UpdateChecker } from "@/components/UpdateChecker";
 import { api, type SetupEvent } from "@/lib/api";
@@ -12,6 +15,8 @@ export default function App() {
   const [phase, setPhase] = useState<Phase>("boot");
   const [backendUrl, setBackendUrl] = useState("http://127.0.0.1:8880");
   const [running, setRunning] = useState(false);
+  const [awaitingStart, setAwaitingStart] = useState(false);
+  const [introMode, setIntroMode] = useState<SetupIntroMode>("first");
   const [percent, setPercent] = useState(0);
   const [setupPhase, setSetupPhase] = useState("start");
   const [message, setMessage] = useState("");
@@ -36,6 +41,7 @@ export default function App() {
     setPhase("starting");
     setError(null);
     setOffline(false);
+    setAwaitingStart(false);
     try {
       const port = await api.startBackend();
       setBackendUrl(`http://127.0.0.1:${port}`);
@@ -54,10 +60,12 @@ export default function App() {
         } else {
           setLaunchReady(false);
           setupStartedRef.current = false;
+          setAwaitingStart(true);
         }
       } catch {
         setLaunchReady(false);
         setupStartedRef.current = false;
+        setAwaitingStart(true);
       }
     }
   }, [pushLog]);
@@ -67,6 +75,7 @@ export default function App() {
       if (runningRef.current) return;
       runningRef.current = true;
       setupStartedRef.current = true;
+      setAwaitingStart(false);
       const reset = Boolean(opts?.reset || pendingResetRef.current);
       pendingResetRef.current = false;
 
@@ -143,37 +152,27 @@ export default function App() {
         return;
       }
 
-      setPhase("setup");
-      // Broken / half-finished install → wipe then continue automatically.
+      // Broken / half-finished install → wipe when the user starts.
       if (status.needsReset || status.resumeMode === "repair") {
         pendingResetRef.current = true;
-        setMessage("Previous setup was interrupted — starting fresh…");
-        pushLog("Incomplete install detected; resetting before setup.");
+        setIntroMode("repair");
       } else if (status.envReady) {
-        setMessage("Continuing where we left off…");
+        setIntroMode("continue");
       } else {
-        setMessage("Preparing first-time setup…");
+        setIntroMode("first");
       }
+      setAwaitingStart(true);
+      setPhase("setup");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPhase("setup");
+      setAwaitingStart(false);
     }
-  }, [enterStudio, pushLog]);
+  }, [enterStudio]);
 
   useEffect(() => {
     void boot();
   }, [boot]);
-
-  // Auto-start setup once we land on the setup screen (no Start button).
-  useEffect(() => {
-    if (phase !== "setup") return;
-    if (runningRef.current || setupStartedRef.current) return;
-    if (error) return;
-    const t = window.setTimeout(() => {
-      void startSetup();
-    }, 350);
-    return () => window.clearTimeout(t);
-  }, [phase, error, startSetup]);
 
   useEffect(() => {
     if (!running) return;
@@ -222,6 +221,10 @@ export default function App() {
     };
   }, [pushLog]);
 
+  const handleStart = useCallback(() => {
+    void startSetup({ reset: false });
+  }, [startSetup]);
+
   const handleRetry = useCallback(() => {
     setError(null);
     setOffline(false);
@@ -254,6 +257,8 @@ export default function App() {
         <div className="min-h-0 flex-1">
           <SetupWizard
             running={running}
+            awaitingStart={awaitingStart && !running}
+            introMode={introMode}
             percent={percent}
             phase={setupPhase}
             message={message}
@@ -263,6 +268,7 @@ export default function App() {
             continueSetup={envOnlyReady}
             launchFailed={launchReady && Boolean(error)}
             offline={offline}
+            onStart={handleStart}
             onRetry={handleRetry}
             onStartFresh={handleStartFresh}
           />

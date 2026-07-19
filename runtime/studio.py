@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Voice Studio — one-stop setup & launch dispatcher.
+"""Sonora — one-stop setup & launch dispatcher.
 
 Stdlib only: this runs on a bare system Python before the venv exists.
 
@@ -44,7 +44,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from tools import envdetect  # noqa: E402
 
 IS_WINDOWS = os.name == "nt"
-BANNER = "=== Voice Studio ==="
+BANNER = "=== Sonora ==="
 
 
 # --------------------------------------------------------------- helpers --
@@ -1118,7 +1118,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     port = _backend_port(args.passthrough)
     if _port_in_use(port):
         print(
-            f"ERROR: port {port} is already in use - a Voice Studio backend looks\n"
+            f"ERROR: port {port} is already in use - a Sonora backend looks\n"
             f"like it's already running. Stop it first (Ctrl+C in its terminal, or\n"
             f"close the other window) so a second one doesn't load the model again."
         )
@@ -1226,7 +1226,7 @@ def _terminate_all(procs: list[subprocess.Popen]) -> None:
 # ------------------------------------------------------------------ main --
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="studio.py", description="Voice Studio — setup & launch"
+        prog="studio.py", description="Sonora — setup & launch"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

@@ -192,7 +192,7 @@ export function VoicesManagerScreen({
     setExportBusy(true);
     try {
       const bytes = await client.exportVoicesZip();
-      downloadBlob(bytes, "voice-studio-voices.zip", "application/zip");
+      downloadBlob(bytes, "sonora-voices.zip", "application/zip");
       onToast({
         title: "Export ready",
         body: `${fileVoices.length} samples in zip`,
