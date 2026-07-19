@@ -3,7 +3,6 @@ import {
   ArrowClockwise,
   Copy,
   WarningCircle,
-  Waveform,
   WifiSlash,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
@@ -97,11 +96,11 @@ export function SetupWizard({
         : "Something went wrong. You can copy the logs to share, try again, or start fresh."
     : continueSetup
       ? "Your environment is ready — downloading the voice model now."
-      : "This only happens once. We’ll install everything Voice Studio needs on this computer.";
+      : "This only happens once. We’ll install everything Sonora needs on this computer.";
 
   const copyLogs = async () => {
     const header = [
-      "Voice Studio setup logs",
+      "Sonora setup logs",
       `phase=${phase} percent=${percent}`,
       error ? `error=${error}` : null,
       "---",
@@ -167,16 +166,19 @@ export function SetupWizard({
               />
             )
           ) : (
-            <Waveform
-              size={26}
-              weight="bold"
-              className="text-[var(--color-accent)]"
+            <img
+              src="/logo.svg"
+              alt=""
+              width={56}
+              height={56}
+              className="h-14 w-14 rounded-[18px]"
+              draggable={false}
             />
           )}
         </div>
 
         <div className="mb-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--color-faint)]">
-          Voice Studio
+          Sonora
         </div>
 
         <h1 className="text-balance text-[22px] font-semibold tracking-[-0.02em] text-[var(--color-fg)]">

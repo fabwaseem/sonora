@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""First-run installer for Voice Studio Desktop.
+"""First-run installer for Sonora.
 
 Bootstrap (host) Python is only used to run this script and fetch ``uv``.
 The app venv is always built with a **uv-managed** CPython 3.12 so installs
@@ -376,7 +376,7 @@ def ensure_host_python() -> str:
         type="error",
         message=(
             "Python 3.12 was installed but is not on PATH yet. "
-            "Close and reopen Voice Studio, then retry setup."
+            "Close and reopen Sonora, then retry setup."
         ),
     )
     sys.exit(1)
@@ -871,7 +871,7 @@ def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
                 type="error",
                 message=(
                     "Model download hit a Windows file-link limit. "
-                    "Tap Try again — Voice Studio will use a safer download mode."
+                    "Tap Try again — Sonora will use a safer download mode."
                 ),
             )
         else:
@@ -984,7 +984,7 @@ def main() -> int:
         )
         return 1
 
-    emit(type="progress", phase="start", percent=2, message="Setting up Voice Studio…")
+    emit(type="progress", phase="start", percent=2, message="Setting up Sonora…")
     emit(type="info", message=f"Runtime: {runtime}")
 
     host_py = ensure_host_python()

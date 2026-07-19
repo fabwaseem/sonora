@@ -1,6 +1,6 @@
-# Voice Studio runtime (desktop)
+# Sonora runtime (desktop)
 
-Vendored **Python backend** + `tools/` for Voice Studio Desktop.
+Vendored **Python backend** + `tools/` for Sonora.
 
 The UI is the Tauri app in the parent repo (`src/`). There is no Vite/React frontend under this tree — FastAPI serves the API only.
 

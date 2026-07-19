@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * One-shot release for Voice Studio
+ * One-shot release for Sonora
  *
- * Private source (fabwaseem/voice-studio-desktop) → public binaries (fabwaseem/voice-studio-releases)
+ * Private source (fabwaseem/sonora) → public binaries (fabwaseem/sonora-releases)
  *
  * What it does:
  *  1. Bumps version (optional) across package.json / tauri.conf.json / Cargo.toml / runtime/VERSION
@@ -17,7 +17,7 @@
  *  - gh auth login session
  *
  * Signing (required for auto-updates):
- *  - %USERPROFILE%\.tauri\voice-studio.key  (or TAURI_SIGNING_PRIVATE_KEY)
+ *  - %USERPROFILE%\.tauri\sonora.key  (or TAURI_SIGNING_PRIVATE_KEY)
  *  - Public key already in tauri.conf.json → plugins.updater.pubkey
  *
  * Local tip: put RELEASES_GITHUB_TOKEN=… in a gitignored `.env` at the repo root.
@@ -41,10 +41,10 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
 
-const SOURCE_REPO = process.env.SOURCE_REPO || "fabwaseem/voice-studio-desktop";
+const SOURCE_REPO = process.env.SOURCE_REPO || "fabwaseem/sonora";
 const RELEASES_REPO =
-  process.env.RELEASES_REPO || "fabwaseem/voice-studio-releases";
-const DEFAULT_KEY = path.join(os.homedir(), ".tauri", "voice-studio.key");
+  process.env.RELEASES_REPO || "fabwaseem/sonora-releases";
+const DEFAULT_KEY = path.join(os.homedir(), ".tauri", "sonora.key");
 
 function arg(name, fallback) {
   const idx = process.argv.indexOf(`--${name}`);
@@ -232,7 +232,7 @@ function ensureGh() {
     fail(
       [
         "Not authenticated to GitHub.",
-        "Add RELEASES_GITHUB_TOKEN to .env (Contents: write on voice-studio-releases),",
+        "Add RELEASES_GITHUB_TOKEN to .env (Contents: write on sonora-releases),",
         "or run: gh auth login",
       ].join("\n"),
     );
@@ -274,7 +274,7 @@ function ensureSigningEnv() {
           `Expected: ${DEFAULT_KEY}`,
           "Or set TAURI_SIGNING_PRIVATE_KEY to the key path/contents.",
           "Generate once:",
-          "  pnpm tauri signer generate -w %USERPROFILE%\\.tauri\\voice-studio.key",
+          "  pnpm tauri signer generate -w %USERPROFILE%\\.tauri\\sonora.key",
           "Then put the printed public key into tauri.conf.json → plugins.updater.pubkey",
         ].join("\n"),
       );
@@ -420,7 +420,7 @@ function main() {
     console.log(`Using existing version ${version}`);
   }
 
-  const releaseNotes = notes || `Voice Studio v${version}`;
+  const releaseNotes = notes || `Sonora v${version}`;
   const tag = `v${version}`;
 
   if (!skipBuild) {
@@ -534,7 +534,7 @@ function main() {
     "--repo",
     RELEASES_REPO,
     "--title",
-    `Voice Studio ${tag}`,
+    `Sonora ${tag}`,
     "--notes",
     releaseNotes,
     // Tag only exists on the private repo — create an annotated release without requiring the tag on the public repo
@@ -635,7 +635,7 @@ Updater:  https://github.com/${RELEASES_REPO}/releases/latest/download/latest.js
 
 Next:
   ${draft ? "1. Open the draft on GitHub → Publish release" : "1. Install an older build"}
-  2. Launch Voice Studio — update banner appears ~1.5s after start
+  2. Launch Sonora — update banner appears ~1.5s after start
   3. Or Model manager → Check for updates
 `);
 }

@@ -67,7 +67,7 @@ const SAMPLE_SCRIPTS: { id: string; label: string; text: string }[] = [
   {
     id: "welcome",
     label: "Welcome",
-    text: "Welcome to Voice Studio. This is running fully offline on your machine — pick a voice, type a line, and generate.",
+    text: "Welcome to Sonora. This is running fully offline on your machine — pick a voice, type a line, and generate.",
   },
   {
     id: "narration",
@@ -967,11 +967,16 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         {/* —— Left nav —— */}
         <aside className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
           <div className="mb-6 flex items-center gap-2.5 px-1">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--color-accent)] text-white">
-              <Waveform size={16} weight="bold" />
-            </div>
+            <img
+              src="/logo.svg"
+              alt=""
+              width={32}
+              height={32}
+              className="h-8 w-8 rounded-full shadow-[0_0_0_1px_var(--color-border)]"
+              draggable={false}
+            />
             <span className="text-[15px] font-semibold tracking-tight text-[var(--color-fg)]">
-              Voice Studio
+              Sonora
             </span>
           </div>
 

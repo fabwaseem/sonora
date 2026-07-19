@@ -1,5 +1,3 @@
-import { Waveform } from "@phosphor-icons/react";
-
 export type BootTone = "checking" | "starting" | "connecting";
 
 const COPY: Record<
@@ -8,7 +6,7 @@ const COPY: Record<
 > = {
   checking: {
     title: "Getting things ready",
-    subtitle: "Making sure Voice Studio is set up on this computer.",
+    subtitle: "Making sure Sonora is set up on this computer.",
   },
   starting: {
     title: "Opening your studio",
@@ -32,16 +30,17 @@ export function BootScreen({ tone = "starting" }: BootScreenProps) {
       <div className="boot-glow" aria-hidden />
 
       <div className="relative z-10 flex max-w-sm flex-col items-center text-center">
-        <div className="boot-mark mb-7 flex h-14 w-14 items-center justify-center rounded-[18px] bg-[var(--color-surface-2)] ring-1 ring-[var(--color-border)]">
-          <Waveform
-            size={26}
-            weight="bold"
-            className="text-[var(--color-accent)]"
-          />
-        </div>
+        <img
+          src="/logo.svg"
+          alt=""
+          width={56}
+          height={56}
+          className="boot-mark mb-7 h-14 w-14 rounded-[18px] shadow-[0_0_0_1px_var(--color-border)]"
+          draggable={false}
+        />
 
         <div className="mb-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--color-faint)]">
-          Voice Studio
+          Sonora
         </div>
 
         <h1 className="text-balance text-[22px] font-semibold tracking-[-0.02em] text-[var(--color-fg)]">

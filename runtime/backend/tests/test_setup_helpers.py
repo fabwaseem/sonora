@@ -1,4 +1,4 @@
-"""Unit tests for the Voice Studio setup/launch pure helpers."""
+"""Unit tests for the Sonora setup/launch pure helpers."""
 
 import sys
 from pathlib import Path
@@ -303,7 +303,7 @@ def test_mount_frontend_serves_index_when_dist_present(tmp_path):
 
     dist = tmp_path / "dist"
     dist.mkdir()
-    (dist / "index.html").write_text("<html>voice studio</html>", encoding="utf-8")
+    (dist / "index.html").write_text("<html>Sonora</html>", encoding="utf-8")
 
     app = FastAPI()
 
@@ -317,7 +317,7 @@ def test_mount_frontend_serves_index_when_dist_present(tmp_path):
     assert client.get("/api/health").json() == {"status": "ok"}
     root = client.get("/")
     assert root.status_code == 200
-    assert "voice studio" in root.text
+    assert "Sonora" in root.text
 
 
 def test_mount_frontend_noop_when_dist_absent(tmp_path):
