@@ -332,13 +332,11 @@ pub async fn run_setup(app: AppHandle, reset: Option<bool>) -> Result<(), String
 
         emit("uv", 2, "Looking for uv…");
         let uv = ensure_uv(|msg| emit("uv", 4, msg))?;
-        emit(
-            "uv",
-            8,
-            "uv ready — starting setup with managed Python 3.12",
-        );
+        emit("uv", 8, "uv ready");
 
         // App-local Python + cache (same layout desktop_setup.py expects).
+        // Important: do NOT launch the setup script via `uv run` — that holds the
+        // uv cache lock, and nested `uv pip` inside the script would wait forever.
         let tools_python = runtime.join("tools").join("python");
         let uv_cache = runtime
             .parent()
@@ -347,12 +345,17 @@ pub async fn run_setup(app: AppHandle, reset: Option<bool>) -> Result<(), String
         let _ = std::fs::create_dir_all(&tools_python);
         let _ = std::fs::create_dir_all(&uv_cache);
 
-        let mut cmd = Command::new(&uv);
+        emit("python", 10, "Installing Python 3.12 for Sonora…");
+        let py = ensure_bootstrap_python(&uv, &tools_python, &uv_cache)?;
+        emit(
+            "python",
+            14,
+            &format!("Python ready: {}", py.display()),
+        );
+
+        let mut cmd = Command::new(&py);
         configure_command(&mut cmd);
-        cmd.arg("run")
-            .arg("--python")
-            .arg("3.12")
-            .arg("--no-project")
+        cmd.arg("-u")
             .arg(&script)
             .arg("--runtime")
             .arg(&runtime);
@@ -457,6 +460,51 @@ pub async fn run_setup(app: AppHandle, reset: Option<bool>) -> Result<(), String
     })
     .await
     .map_err(|e| format!("join: {e}"))?
+}
+
+/// Install/find a managed CPython 3.12, then return its executable path.
+/// Used to launch desktop_setup.py without nesting another `uv` process.
+fn ensure_bootstrap_python(
+    uv: &Path,
+    tools_python: &Path,
+    uv_cache: &Path,
+) -> Result<PathBuf, String> {
+    let mut install = Command::new(uv);
+    configure_command(&mut install);
+    let status = install
+        .args(["python", "install", "3.12"])
+        .env("UV_CACHE_DIR", uv_cache)
+        .env("UV_PYTHON_INSTALL_DIR", tools_python)
+        .env("UV_LINK_MODE", "copy")
+        .status()
+        .map_err(|e| format!("uv python install failed to start: {e}"))?;
+    if !status.success() {
+        return Err(format!("uv python install 3.12 failed: {status}"));
+    }
+
+    let mut find = Command::new(uv);
+    configure_command(&mut find);
+    let output = find
+        .args(["python", "find", "3.12"])
+        .env("UV_CACHE_DIR", uv_cache)
+        .env("UV_PYTHON_INSTALL_DIR", tools_python)
+        .output()
+        .map_err(|e| format!("uv python find failed: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "uv python find 3.12 failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if path.is_empty() {
+        return Err("uv python find 3.12 returned an empty path".into());
+    }
+    let py = PathBuf::from(path);
+    if !py.is_file() {
+        return Err(format!("managed Python not found at {}", py.display()));
+    }
+    Ok(py)
 }
 
 /// Find or install `uv` — winget first. Never requires a global Python.

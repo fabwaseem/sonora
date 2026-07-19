@@ -8,13 +8,15 @@ No global Python install. Flow:
 3. Create the app venv with that managed interpreter
 4. Install torch + deps + default voice model
 
-The Tauri shell launches this script via ``uv run --python 3.12`` so a brand-new
-PC never needs Python on PATH.
+The Tauri shell installs ``uv`` (winget), installs managed CPython 3.12, then
+runs this script with that interpreter directly — never via nested ``uv run``
+(that deadlocks on the shared uv cache lock).
 
 Emits one NDJSON object per line on stdout for the Tauri UI.
 
 Usage:
-  uv run --python 3.12 --no-project scripts/desktop_setup.py --runtime <dir> [...]
+  uv python install 3.12
+  "$(uv python find 3.12)" scripts/desktop_setup.py --runtime <dir> [...]
 """
 
 from __future__ import annotations
@@ -254,6 +256,78 @@ def which(name: str) -> str | None:
     return shutil.which(name) or shutil.which(f"{name}.exe") or shutil.which(f"{name}.cmd")
 
 
+def find_git() -> Path | None:
+    found = which("git")
+    if found:
+        return Path(found)
+    # winget installs often aren't on PATH until a new shell
+    for candidate in (
+        Path(r"C:\Program Files\Git\cmd\git.exe"),
+        Path(r"C:\Program Files\Git\bin\git.exe"),
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Git" / "cmd" / "git.exe",
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def ensure_git() -> None:
+    """VibeVoice installs from git+https — need a real git binary on Windows."""
+    if find_git() is not None:
+        emit(type="progress", phase="uv", percent=9, message="Git ready")
+        return
+
+    emit(
+        type="progress",
+        phase="uv",
+        percent=7,
+        message="Installing Git (needed to download the voice engine package)…",
+    )
+    winget = which("winget")
+    if not winget:
+        emit(
+            type="error",
+            message=(
+                "Git is not installed and winget was not found. "
+                "Install Git from https://git-scm.com/download/win and retry setup."
+            ),
+        )
+        sys.exit(1)
+
+    cmd = [
+        winget,
+        "install",
+        "-e",
+        "--id",
+        "Git.Git",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--disable-interactivity",
+    ]
+    if run(cmd).returncode != 0 or find_git() is None:
+        emit(
+            type="error",
+            message=(
+                "Could not install Git. Install it from https://git-scm.com/download/win "
+                "then retry setup."
+            ),
+        )
+        sys.exit(1)
+    emit(type="progress", phase="uv", percent=9, message=f"Git ready: {find_git()}")
+
+
+def _path_with_git(env: dict[str, str]) -> dict[str, str]:
+    """Ensure git's directory is on PATH for uv's git+https installs."""
+    git = find_git()
+    if git is None:
+        return env
+    git_dir = str(git.parent)
+    path = env.get("PATH", "")
+    if git_dir.lower() not in path.lower():
+        env = {**env, "PATH": git_dir + os.pathsep + path}
+    return env
+
+
 def venv_dir(runtime: Path) -> Path:
     return runtime / "backend" / "venv"
 
@@ -425,7 +499,7 @@ def uv_env(runtime: Path) -> dict[str, str]:
     # Windows + multi-volume (or AV locks) make hardlinks flaky ("Failed to
     # install: propcache-....whl"). Copy mode is slower but reliable.
     env["UV_LINK_MODE"] = "copy"
-    return env
+    return _path_with_git(env)
 
 
 def ensure_managed_python(uv: Path, runtime: Path) -> None:
@@ -562,17 +636,34 @@ def install_backend_deps(uv: Path, runtime: Path, py: Path) -> None:
         heartbeat_s=12.0,
     )
     if code != 0:
+        log_blob = "\n".join(recent[-20:]).lower()
+        git_fail = "git operation failed" in log_blob or (
+            "vibevoice @" in log_blob and "git" in log_blob
+        )
+        for line in recent[-12:]:
+            emit(type="log", message=line)
+
+        if git_fail:
+            emit(
+                type="error",
+                message=(
+                    "Could not download the VibeVoice package from GitHub. "
+                    "Check your internet connection, then retry. "
+                    "If Git was just installed, close Sonora fully and try again."
+                ),
+            )
+            sys.exit(1)
+
         emit(
             type="info",
             message="Backend deps hit a Windows install flake - cleaning cache and retrying...",
         )
-        for line in recent[-12:]:
-            emit(type="log", message=line)
         # Corrupted/partial wheels from interrupted downloads cause
         # "Metadata field Name not found" / random Failed to install: *.whl
         cache_dir = runtime.parent / ".uv-cache"
         emit(type="info", message=f"Cleaning uv cache at {cache_dir}...")
-        run(uv_cmd(uv, "cache", "clean"), env=env)
+        # --force: don't hang if a stale lock remains from a crashed uv process
+        run(uv_cmd(uv, "cache", "clean", "--force"), env=env)
         code, recent = run_streaming(
             base_cmd,
             env=env,
@@ -918,6 +1009,7 @@ def main() -> int:
     emit(type="info", message=f"Runtime: {runtime}")
 
     uv = ensure_uv(runtime)
+    ensure_git()
     ensure_managed_python(uv, runtime)
     py = ensure_venv(uv, runtime)
     install_torch(uv, runtime, py)
