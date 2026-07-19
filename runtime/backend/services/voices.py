@@ -68,12 +68,24 @@ class VoiceRegistry:
 
     Built-in voices are read-only and discovered from `voices_dir`.
     User-uploaded voices live in `uploads_dir` and are mutable.
+    Engine catalog speakers (Kokoro, Qwen) may have optional listen/download
+    clips under `voice_samples_dir/<engine>/<voice_id>.wav`.
     """
 
-    def __init__(self, voices_dir: Path, uploads_dir: Path) -> None:
+    def __init__(
+        self,
+        voices_dir: Path,
+        uploads_dir: Path,
+        voice_samples_dir: Path | None = None,
+    ) -> None:
         self.voices_dir = Path(voices_dir)
         self.uploads_dir = Path(uploads_dir)
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        self.voice_samples_dir = (
+            Path(voice_samples_dir)
+            if voice_samples_dir is not None
+            else self.voices_dir.parent / "voice_samples"
+        )
         # In-memory cache of voice metadata for both built-in and uploads.
         # Loaded from voices.json (built-in) and uploads/voices.json (uploads)
         # on construction. Modified by save_upload() and update_meta().
@@ -298,6 +310,8 @@ class VoiceRegistry:
         with engine="vibevoice" since that's the only engine that supports
         voice cloning from arbitrary audio. Engine voices come from the
         per-engine registries populated via `register_engine_voices()`.
+        When a pre-rendered sample exists under voice_samples/, engine
+        voices expose size_bytes so the UI can Preview / Download them.
         """
         fs_voices: list[VoiceInfo] = []
         for e in self._scan_builtin() + self._scan_uploads():
@@ -309,8 +323,20 @@ class VoiceRegistry:
         engine_voices: list[VoiceInfo] = []
         for engine_name, voices in self._engine_voices.items():
             for v in voices:
-                v.engine = engine_name
-                engine_voices.append(v)
+                enriched = VoiceInfo(
+                    id=v.id,
+                    name=v.name,
+                    gender=v.gender,
+                    language=v.language,
+                    source=v.source,
+                    size_bytes=v.size_bytes,
+                    duration_sec=v.duration_sec,
+                    sample_rate=v.sample_rate,
+                    engine=engine_name,
+                    reference_transcript=v.reference_transcript,
+                )
+                self._attach_engine_sample(enriched, engine_name)
+                engine_voices.append(enriched)
         return fs_voices + engine_voices
 
     def register_engine_voices(self, engine_name: str, voices: list[VoiceInfo]) -> None:
@@ -321,6 +347,29 @@ class VoiceRegistry:
         voices come from the filesystem).
         """
         self._engine_voices[engine_name] = list(voices)
+
+    def engine_sample_path(self, engine_name: str, voice_id: str) -> Path | None:
+        """Path to a pre-rendered listen clip for an engine catalog voice."""
+        if not engine_name or not voice_id:
+            return None
+        base = self.voice_samples_dir / engine_name
+        for ext in (".wav", ".mp3", ".flac", ".ogg"):
+            path = base / f"{voice_id}{ext}"
+            if path.is_file():
+                return path.resolve()
+        return None
+
+    def _attach_engine_sample(self, info: VoiceInfo, engine_name: str) -> None:
+        path = self.engine_sample_path(engine_name, info.id)
+        if path is None:
+            return
+        info.size_bytes = path.stat().st_size
+        try:
+            meta = sf.info(str(path))
+            info.duration_sec = float(meta.frames) / float(meta.samplerate)
+            info.sample_rate = int(meta.samplerate)
+        except Exception:  # noqa: BLE001
+            pass
 
     def get_engine_for_voice(self, voice_id: str) -> str | None:
         """Which engine owns this voice id? Returns None if not found."""
@@ -333,12 +382,20 @@ class VoiceRegistry:
         if not voice_id:
             raise VoiceNotFound("empty voice id")
         # Search by filename stem across all supported audio formats.
-        # Built-in first, then uploads.
+        # Built-in first, then uploads, then engine listen samples.
         for ext in (".wav", ".mp3", ".flac", ".ogg"):
             for base in (self.voices_dir, self.uploads_dir):
                 path = base / f"{voice_id}{ext}"
                 if path.is_file():
                     return path.resolve()
+        if self.voice_samples_dir.is_dir():
+            for engine_dir in sorted(self.voice_samples_dir.iterdir()):
+                if not engine_dir.is_dir():
+                    continue
+                for ext in (".wav", ".mp3", ".flac", ".ogg"):
+                    path = engine_dir / f"{voice_id}{ext}"
+                    if path.is_file():
+                        return path.resolve()
         raise VoiceNotFound(f"voice not found: {voice_id}")
 
     def is_builtin(self, voice_id: str) -> bool:
@@ -376,11 +433,26 @@ class VoiceRegistry:
             log.warning("Failed to prune meta for %s: %s", voice_id, exc)
 
     def list_file_voices(self) -> list[tuple[VoiceInfo, Path]]:
-        """Filesystem clone references (built-in + uploads), with resolved paths."""
+        """All downloadable samples: clone library, uploads, and engine clips."""
         out: list[tuple[VoiceInfo, Path]] = []
         for e in self._scan_builtin() + self._scan_uploads():
             e.info.engine = e.info.engine or "vibevoice"
             out.append((e.info, e.path))
+        for engine_name, voices in self._engine_voices.items():
+            for v in voices:
+                path = self.engine_sample_path(engine_name, v.id)
+                if path is None:
+                    continue
+                info = VoiceInfo(
+                    id=v.id,
+                    name=v.name,
+                    gender=v.gender,
+                    language=v.language,
+                    source="builtin",
+                    engine=engine_name,
+                )
+                self._attach_engine_sample(info, engine_name)
+                out.append((info, path))
         return out
 
     def get_language(self, voice_id: str) -> str | None:

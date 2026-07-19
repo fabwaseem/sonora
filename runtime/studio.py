@@ -1023,6 +1023,16 @@ def cmd_install_qwen(_args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_gen_voice_samples(args: argparse.Namespace) -> int:
+    """Synthesize Sonora listen clips for Kokoro / Qwen catalog voices."""
+    print(BANNER)
+    from backend.scripts.gen_engine_voice_samples import generate_samples
+
+    only = {s.strip() for s in (args.only or "").split(",") if s.strip()} or None
+    engines = args.engine if args.engine else None
+    return generate_samples(engines=engines, only=only, force=bool(args.force))
+
+
 # --------------------------------------------------------- optimize-venvs --
 def _rebuild_main_venv_uv() -> int:
     """Recreate backend/venv and reinstall its deps via uv. studio.py runs on
@@ -1246,6 +1256,27 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("install-voxcpm", help="build the isolated VoxCPM env (non-interactive)")
     sub.add_parser("install-qwen", help="build the isolated Qwen env (non-interactive)")
 
+    p_samples = sub.add_parser(
+        "gen-voice-samples",
+        help="synthesize Sonora listen clips for Kokoro/Qwen catalog voices",
+    )
+    p_samples.add_argument(
+        "--engine",
+        action="append",
+        choices=["kokoro", "qwen"],
+        help="limit to one engine (repeatable)",
+    )
+    p_samples.add_argument(
+        "--only",
+        default="",
+        help="comma-separated voice ids",
+    )
+    p_samples.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite existing sample WAVs",
+    )
+
     p_opt = sub.add_parser("optimize-venvs",
                            help="rebuild engine venvs via uv to reclaim disk")
     p_opt.add_argument("--include-main", action="store_true",
@@ -1264,6 +1295,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_install_voxcpm(args)
     if args.command == "install-qwen":
         return cmd_install_qwen(args)
+    if args.command == "gen-voice-samples":
+        return cmd_gen_voice_samples(args)
     if args.command == "optimize-venvs":
         return cmd_optimize_venvs(args)
     if args.command == "start":

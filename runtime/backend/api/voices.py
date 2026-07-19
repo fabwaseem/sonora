@@ -59,7 +59,12 @@ def export_voices_zip(reg: VoiceRegistry = Depends(get_voice_registry)) -> Strea
             if name in used:
                 name = f"{info.id}{path.suffix}"
             used.add(name)
-            folder = "library" if info.source == "builtin" else "uploads"
+            if info.source == "upload":
+                folder = "uploads"
+            elif info.engine in {"kokoro", "qwen"}:
+                folder = f"engines/{info.engine}"
+            else:
+                folder = "library"
             zf.write(path, arcname=f"{folder}/{name}")
     buf.seek(0)
     return StreamingResponse(

@@ -100,7 +100,7 @@ export function UpdateChecker() {
   })();
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-11 z-[200] flex justify-center px-3">
+    <div className="pointer-events-none fixed inset-x-0 top-14 z-[200] flex justify-center px-3">
       <div className="panel pointer-events-auto mt-2 w-full max-w-xl p-3.5 shadow-[0_18px_48px_rgba(0,0,0,0.55)]">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">

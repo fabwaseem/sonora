@@ -15,17 +15,28 @@ export interface Voice {
 
 /**
  * True when the voice has an on-disk sample (playable / downloadable).
- * Engine speaker catalogs (Kokoro, Qwen, …) share source="builtin" but
- * omit size_bytes — they are synthesize-only, not clone refs.
+ * Engine speaker catalogs (Kokoro, Qwen) share source="builtin"; once a
+ * listen clip exists under voice_samples/, size_bytes is set and Preview works.
  */
 export function voiceHasSampleAudio(voice: Voice): boolean {
   return voice.size_bytes != null && voice.size_bytes > 0;
 }
 
-/** Filesystem clone refs (built-in library + user uploads), not engine catalogs. */
+/** Built-in catalog speakers owned by a non-cloning engine (Kokoro / Qwen). */
+export function isEngineCatalogVoice(voice: Voice): boolean {
+  return voice.engine === "kokoro" || voice.engine === "qwen";
+}
+
+/** Filesystem clone refs (library + uploads). Excludes engine catalog speakers. */
 export function isFileBackedVoice(voice: Voice): boolean {
+  if (isEngineCatalogVoice(voice)) return false;
   if (voice.source === "upload") return true;
   return voice.source === "builtin" && voiceHasSampleAudio(voice);
+}
+
+/** Any voice the Voices screen can Preview / Download. */
+export function isPlayableVoice(voice: Voice): boolean {
+  return voiceHasSampleAudio(voice);
 }
 
 export function isUserVoice(voice: Voice): boolean {

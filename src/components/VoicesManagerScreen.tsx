@@ -24,7 +24,9 @@ import {
   formatBytes,
   enginesForVoice,
   engineNeedsWeightDownload,
+  isEngineCatalogVoice,
   isFileBackedVoice,
+  isPlayableVoice,
   isUserVoice,
   voiceHasSampleAudio,
   voiceUsableByEngine,
@@ -48,7 +50,7 @@ function avatarFor(id: string): string {
   return AVATARS[h % AVATARS.length]!;
 }
 
-type Tab = "all" | "library" | "yours";
+type Tab = "all" | "library" | "engines" | "yours";
 
 interface VoicesManagerScreenProps {
   client: BackendClient;
@@ -91,11 +93,40 @@ export function VoicesManagerScreen({
     () => voices.filter(isFileBackedVoice),
     [voices],
   );
+  const engineVoices = useMemo(
+    () => voices.filter(isEngineCatalogVoice),
+    [voices],
+  );
+  const listedVoices = useMemo(() => {
+    // All tab: anything with a playable sample (clone library + engine clips + uploads).
+    const playable = voices.filter(isPlayableVoice);
+    const ids = new Set(playable.map((v) => v.id));
+    // Also surface engine catalog entries that still need samples generated.
+    for (const v of engineVoices) {
+      if (!ids.has(v.id)) playable.push(v);
+    }
+    return playable;
+  }, [voices, engineVoices]);
+
+  const libraryCount = useMemo(
+    () => fileVoices.filter((v) => v.source === "builtin").length,
+    [fileVoices],
+  );
+  const yoursCount = useMemo(
+    () => fileVoices.filter(isUserVoice).length,
+    [fileVoices],
+  );
+  const enginesCount = engineVoices.length;
 
   const filtered = useMemo(() => {
-    let list = fileVoices;
-    if (tab === "library") list = list.filter((v) => v.source === "builtin");
-    if (tab === "yours") list = list.filter(isUserVoice);
+    let list = listedVoices;
+    if (tab === "library") {
+      list = fileVoices.filter((v) => v.source === "builtin");
+    } else if (tab === "engines") {
+      list = engineVoices;
+    } else if (tab === "yours") {
+      list = fileVoices.filter(isUserVoice);
+    }
     const q = query.trim().toLowerCase();
     if (q) {
       list = list.filter(
@@ -103,17 +134,17 @@ export function VoicesManagerScreen({
           v.name.toLowerCase().includes(q) ||
           v.id.toLowerCase().includes(q) ||
           (v.language ?? "").toLowerCase().includes(q) ||
-          (v.gender ?? "").toLowerCase().includes(q),
+          (v.engine ?? "").toLowerCase().includes(q),
       );
     }
     return [...list].sort((a, b) => {
-      if (a.source !== b.source) return a.source === "upload" ? -1 : 1;
+      if (isUserVoice(a) !== isUserVoice(b)) return isUserVoice(a) ? -1 : 1;
+      if (isEngineCatalogVoice(a) !== isEngineCatalogVoice(b)) {
+        return isEngineCatalogVoice(a) ? 1 : -1;
+      }
       return a.name.localeCompare(b.name);
     });
-  }, [fileVoices, tab, query]);
-
-  const libraryCount = fileVoices.filter((v) => v.source === "builtin").length;
-  const yoursCount = fileVoices.filter(isUserVoice).length;
+  }, [listedVoices, fileVoices, engineVoices, tab, query]);
 
   const activeEngineInfo =
     engines.find((e) => e.name === activeEngine) ?? null;
@@ -238,19 +269,19 @@ export function VoicesManagerScreen({
       <header className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-[22px] font-semibold tracking-tight text-[var(--color-fg)]">
-            Custom voices
+            Voices
           </h1>
           <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-[var(--color-muted)]">
-            Reference clips for cloning engines (VibeVoice, Chatterbox,
-            OmniVoice, VoxCPM). Built-in library stays protected — only your
-            uploads can be removed.
+            Clone library and your uploads for VibeVoice / Chatterbox /
+            OmniVoice / VoxCPM, plus Kokoro and Qwen speaker samples you can
+            preview and download. Built-in library stays protected.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="secondary"
             icon={DownloadSimple}
-            disabled={exportBusy || fileVoices.length === 0}
+            disabled={exportBusy || fileVoices.length + engineVoices.filter(voiceHasSampleAudio).length === 0}
             onClick={() => void downloadAll()}
           >
             {exportBusy ? "Exporting…" : "Download all"}
@@ -265,8 +296,9 @@ export function VoicesManagerScreen({
         <div className="inline-flex rounded-full border border-[var(--color-border)] bg-[var(--color-inset)] p-0.5">
           {(
             [
-              ["all", `All (${fileVoices.length})`],
+              ["all", `All (${listedVoices.length})`],
               ["library", `Library (${libraryCount})`],
+              ["engines", `Engines (${enginesCount})`],
               ["yours", `Yours (${yoursCount})`],
             ] as const
           ).map(([id, label]) => (
@@ -308,12 +340,18 @@ export function VoicesManagerScreen({
             </div>
             <div>
               <p className="text-[14px] font-medium text-[var(--color-fg)]">
-                {tab === "yours" ? "No uploads yet" : "No voices match"}
+                {tab === "yours"
+                  ? "No uploads yet"
+                  : tab === "engines"
+                    ? "No engine speakers listed"
+                    : "No voices match"}
               </p>
               <p className="mt-1 max-w-sm text-[12px] text-[var(--color-muted)]">
                 {tab === "yours"
                   ? "Upload a clean 1–60s clip or record one now — cloning engines will use it as the voice identity."
-                  : "Try another tab or clear the search."}
+                  : tab === "engines"
+                    ? "Kokoro and Qwen speakers appear here. Generate listen clips with `python studio.py gen-voice-samples` to enable Preview."
+                    : "Try another tab or clear the search."}
               </p>
             </div>
             {tab === "yours" ? (
@@ -353,11 +391,25 @@ export function VoicesManagerScreen({
                           "rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide",
                           yours
                             ? "bg-[var(--color-accent-soft)] text-[var(--color-accent-2)]"
-                            : "bg-[var(--color-inset)] text-[var(--color-faint)]",
+                            : isEngineCatalogVoice(v)
+                              ? "bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+                              : "bg-[var(--color-inset)] text-[var(--color-faint)]",
                         )}
                       >
-                        {yours ? "Yours" : "Library"}
+                        {yours
+                          ? "Yours"
+                          : isEngineCatalogVoice(v)
+                            ? v.engine ?? "Engine"
+                            : "Library"}
                       </span>
+                      {isEngineCatalogVoice(v) && !voiceHasSampleAudio(v) ? (
+                        <span
+                          className="rounded-full bg-[var(--color-inset)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-faint)]"
+                          title="Run studio.py gen-voice-samples to create a listen clip"
+                        >
+                          No sample
+                        </span>
+                      ) : null}
                       {!compatible ? (
                         <span
                           className="rounded-full bg-[var(--color-danger)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--color-danger)]"

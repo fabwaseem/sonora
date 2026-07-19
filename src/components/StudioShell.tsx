@@ -8,6 +8,8 @@ import {
   MagicWand,
   Microphone,
   MusicNotes,
+  Pause,
+  Play,
   SpeakerHigh,
   Waveform,
   X,
@@ -30,6 +32,7 @@ import {
   DOWNLOADABLE,
   engineNeedsWeightDownload,
   enginesForVoice,
+  voiceHasSampleAudio,
   voiceUsableByEngine,
   type BackendClient,
   type EngineInfo,
@@ -179,6 +182,9 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
     displayName: string;
     autoStart?: boolean;
   } | null>(null);
+  const [voicePreviewId, setVoicePreviewId] = useState<string | null>(null);
+  const [voicePreviewBusy, setVoicePreviewBusy] = useState<string | null>(null);
+  const voicePreviewRef = useRef<WavPlayer | null>(null);
   const playerRef = useRef(new WavPlayer());
   const audioBytesRef = useRef(new Map<string, ArrayBuffer>());
   const naturalEndRef = useRef<() => void>(() => {});
@@ -642,6 +648,37 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       setBusy(false);
     }
   };
+
+  const toggleVoicePreview = useCallback(
+    async (voice: Voice) => {
+      if (!client || !voiceHasSampleAudio(voice)) return;
+      if (voicePreviewId === voice.id) {
+        voicePreviewRef.current?.pause();
+        setVoicePreviewId(null);
+        return;
+      }
+      setVoicePreviewBusy(voice.id);
+      try {
+        const { data } = await client.fetchVoiceAudio(voice.id);
+        if (!voicePreviewRef.current) voicePreviewRef.current = new WavPlayer();
+        const preview = voicePreviewRef.current;
+        preview.pause();
+        await preview.load(data, voice.sample_rate ?? 24000);
+        preview.onEnded(() => setVoicePreviewId(null));
+        await preview.play();
+        setVoicePreviewId(voice.id);
+      } catch (e) {
+        pushToast({
+          title: "Preview failed",
+          body: e instanceof Error ? e.message : String(e),
+          tone: "error",
+        });
+      } finally {
+        setVoicePreviewBusy(null);
+      }
+    },
+    [client, voicePreviewId, pushToast],
+  );
 
   const togglePlay = async () => {
     const player = playerRef.current;
@@ -1247,35 +1284,62 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             ) : (
               displayedVoices.map((v) => {
                 const on = v.id === voiceId;
+                const canPreview = voiceHasSampleAudio(v);
+                const previewing = voicePreviewId === v.id;
+                const previewBusy = voicePreviewBusy === v.id;
                 return (
-                  <button
+                  <div
                     key={v.id}
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setVoiceId(v.id);
-                    }}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-[14px] px-2 py-2 text-left transition-colors",
+                      "flex w-full items-center gap-2 rounded-[14px] px-2 py-2 transition-colors",
                       on
                         ? "bg-[var(--color-surface-2)]"
                         : "hover:bg-[var(--color-surface-2)]/60",
                     )}
                   >
-                    <span
-                      className="voice-avatar"
-                      style={{ backgroundImage: avatarFor(v.id) }}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium text-[var(--color-fg)]">
-                        {v.name}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setVoiceId(v.id);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
+                      <span
+                        className="voice-avatar"
+                        style={{ backgroundImage: avatarFor(v.id) }}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-medium text-[var(--color-fg)]">
+                          {v.name}
+                        </span>
+                        <span className="block truncate text-[11px] text-[var(--color-faint)]">
+                          {[v.gender, v.language].filter(Boolean).join(" · ") ||
+                            "Voice"}
+                        </span>
                       </span>
-                      <span className="block truncate text-[11px] text-[var(--color-faint)]">
-                        {[v.gender, v.language].filter(Boolean).join(" · ") ||
-                          "Voice"}
-                      </span>
-                    </span>
-                  </button>
+                    </button>
+                    {canPreview ? (
+                      <button
+                        type="button"
+                        title={previewing ? "Pause preview" : "Preview sample"}
+                        disabled={previewBusy}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void toggleVoicePreview(v);
+                        }}
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)] disabled:opacity-40"
+                      >
+                        {previewBusy ? (
+                          <CircleNotch size={14} className="animate-spin" />
+                        ) : previewing ? (
+                          <Pause size={14} weight="fill" />
+                        ) : (
+                          <Play size={14} weight="fill" />
+                        )}
+                      </button>
+                    ) : null}
+                  </div>
                 );
               })
             )}

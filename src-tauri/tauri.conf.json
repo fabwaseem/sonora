@@ -50,6 +50,7 @@
       "../runtime/backend/services/": "runtime/backend/services/",
       "../runtime/backend/scripts/": "runtime/backend/scripts/",
       "../runtime/backend/voices/": "runtime/backend/voices/",
+      "../runtime/backend/voice_samples/": "runtime/backend/voice_samples/",
       "../runtime/backend/*.py": "runtime/backend/",
       "../runtime/backend/*.txt": "runtime/backend/",
       "../runtime/backend/*.toml": "runtime/backend/",
