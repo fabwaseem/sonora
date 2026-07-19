@@ -1,15 +1,16 @@
 """Background model-weight downloader with live progress.
 
-Runs `snapshot_download` on a daemon thread inside the backend, folding byte
-deltas into a shared progress snapshot that the UI polls. One download at a
-time (weights are large). State machine: idle -> downloading -> done | error.
+Runs `snapshot_download` in a child process so Cancel can terminate it.
+Byte progress is polled from the HF blobs directory. One download at a
+time (weights are large).
 
-The downloader logic here is engine-agnostic; the network parts live in the
-injectable `runner` (default `_default_runner`) so tests drive a fake.
+State machine: idle → downloading → done | error | cancelled.
 """
 
 from __future__ import annotations
 
+import multiprocessing as mp
+import os
 import threading
 import time
 from collections import deque
@@ -35,6 +36,11 @@ DOWNLOADABLE: frozenset[str] = frozenset(
 _MAX_LOG_LINES = 500
 _SPEED_WINDOW = 30  # number of (ts, bytes) samples kept for speed/ETA
 
+
+class DownloadCancelled(Exception):
+    """User cancelled an in-flight weight download."""
+
+
 # A runner downloads `repo_id`, reporting progress via the given Progress.
 Runner = Callable[[str, "Progress"], None]
 
@@ -54,6 +60,12 @@ class Progress:
     def log(self, line: str) -> None:
         self._d._log(line)
 
+    def cancelled(self) -> bool:
+        return self._d._cancel.is_set()
+
+    def register_process(self, proc: mp.Process | None) -> None:
+        self._d._worker_proc = proc
+
 
 class ModelDownloader:
     """Thread-safe, single-flight model download with a progress snapshot."""
@@ -68,6 +80,8 @@ class ModelDownloader:
         self._clock = clock or time.monotonic
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._worker_proc: mp.Process | None = None
+        self._cancel = threading.Event()
         self._engine: str | None = None
         self._state = "idle"
         self._downloaded = 0
@@ -102,6 +116,7 @@ class ModelDownloader:
             self._log_lines = []
             self._error = None
             self._returncode = None
+            self._cancel.clear()
             self._samples.clear()
             self._samples.append((self._clock(), 0))
             self._thread = threading.Thread(
@@ -110,18 +125,51 @@ class ModelDownloader:
             self._thread.start()
             return self._snapshot_locked()
 
+    def cancel(self) -> dict:
+        """Stop the active download (if any). Safe to call when idle."""
+        with self._lock:
+            if self._state != "downloading":
+                return self._snapshot_locked()
+            self._cancel.set()
+            self._state = "cancelled"
+            self._error = "Cancelled"
+            self._returncode = -2
+            self._log_lines.append("Download cancelled.")
+            if len(self._log_lines) > _MAX_LOG_LINES:
+                del self._log_lines[: len(self._log_lines) - _MAX_LOG_LINES]
+            snap = self._snapshot_locked()
+        proc = self._worker_proc
+        if proc is not None and proc.is_alive():
+            try:
+                proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+        return snap
+
     # -- internals
     def _run(self, repo_id: str) -> None:
         try:
             self._runner(repo_id, Progress(self))
+        except DownloadCancelled:
+            with self._lock:
+                if self._state != "cancelled":
+                    self._state = "cancelled"
+                    self._error = "Cancelled"
+                    self._returncode = -2
+                    self._log_lines.append("Download cancelled.")
+            return
         except Exception as exc:  # noqa: BLE001
             with self._lock:
+                if self._state == "cancelled" or self._cancel.is_set():
+                    return
                 self._error = str(exc)
                 self._log_lines.append(f"[download error] {exc}")
                 self._state = "error"
                 self._returncode = -1
             return
         with self._lock:
+            if self._state == "cancelled" or self._cancel.is_set():
+                return
             if self._total is not None:
                 self._downloaded = self._total
             self._state = "done"
@@ -177,7 +225,42 @@ class ModelDownloader:
         }
 
 
-def _repo_total_bytes(repo_id: str) -> int | None:
+def _catalog_entry(repo_id: str) -> dict | None:
+    for entry in MODEL_CATALOG.values():
+        if entry.get("repo_id") == repo_id:
+            return entry
+    return None
+
+
+def _catalog_allow_patterns(repo_id: str) -> list[str] | None:
+    entry = _catalog_entry(repo_id)
+    if not entry:
+        return None
+    patterns = entry.get("allow_patterns")
+    return list(patterns) if patterns else None
+
+
+def _catalog_ignore_patterns(repo_id: str) -> list[str] | None:
+    entry = _catalog_entry(repo_id)
+    if not entry:
+        return None
+    patterns = entry.get("ignore_patterns")
+    return list(patterns) if patterns else None
+
+
+def _matches_patterns(filename: str, patterns: list[str]) -> bool:
+    from fnmatch import fnmatch
+    from pathlib import Path as _Path
+
+    base = _Path(filename).name
+    return any(fnmatch(filename, p) or fnmatch(base, p) for p in patterns)
+
+
+def _repo_total_bytes(
+    repo_id: str,
+    allow_patterns: list[str] | None = None,
+    ignore_patterns: list[str] | None = None,
+) -> int | None:
     """Best-effort total download size for a repo's current revision."""
     try:
         from huggingface_hub import HfApi
@@ -185,6 +268,11 @@ def _repo_total_bytes(repo_id: str) -> int | None:
         info = HfApi().model_info(repo_id, files_metadata=True, timeout=10)
         total = 0
         for sib in info.siblings or []:
+            name = getattr(sib, "rfilename", None) or ""
+            if allow_patterns and not _matches_patterns(name, allow_patterns):
+                continue
+            if ignore_patterns and _matches_patterns(name, ignore_patterns):
+                continue
             size = getattr(sib, "size", None)
             if size is None:
                 lfs = getattr(sib, "lfs", None)
@@ -196,30 +284,61 @@ def _repo_total_bytes(repo_id: str) -> int | None:
         return None
 
 
+def _snapshot_worker(
+    repo_id: str,
+    allow_patterns: list[str] | None,
+    ignore_patterns: list[str] | None,
+    hf_home: str | None,
+    hub_cache: str | None,
+    result_q: "mp.Queue[tuple[str, str | None]]",
+) -> None:
+    """Child-process entry: download weights, put ('ok'|'err', detail) on queue."""
+    try:
+        if hf_home:
+            os.environ["HF_HOME"] = hf_home
+        if hub_cache:
+            os.environ["HUGGINGFACE_HUB_CACHE"] = hub_cache
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
+        from huggingface_hub import snapshot_download
+
+        kwargs: dict = {"repo_id": repo_id}
+        if allow_patterns:
+            kwargs["allow_patterns"] = allow_patterns
+        if ignore_patterns:
+            kwargs["ignore_patterns"] = ignore_patterns
+        snapshot_download(**kwargs)
+        result_q.put(("ok", None))
+    except Exception as exc:  # noqa: BLE001
+        try:
+            result_q.put(("err", f"{type(exc).__name__}: {exc}"))
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _default_runner(repo_id: str, progress: Progress) -> None:
     """Download `repo_id` into the local HF cache with live byte progress.
 
-    huggingface_hub ≥0.36 does NOT propagate ``tqdm_class`` to individual
-    file downloads (only to the outer file-count bar), so a tqdm subclass
-    cannot intercept byte-level progress. Instead we poll the local blobs
-    directory every 0.5 s and push size deltas so the UI bar advances.
+    Runs ``snapshot_download`` in a spawn child so Cancel can terminate it.
+    Byte progress is polled from the local blobs directory (hub ≥0.36 does
+    not expose per-file tqdm to callers).
     """
-    import threading
     from pathlib import Path as _Path
 
-    from huggingface_hub import snapshot_download
     from huggingface_hub.constants import HF_HUB_CACHE
 
+    allow_patterns = _catalog_allow_patterns(repo_id)
+    ignore_patterns = _catalog_ignore_patterns(repo_id)
+
     progress.log(f"Resolving {repo_id} …")
-    total = _repo_total_bytes(repo_id)
+    total = _repo_total_bytes(repo_id, allow_patterns, ignore_patterns)
     if total:
         progress.set_total(total)
         progress.log(f"Total download size: {total / (1024 * 1024):.0f} MB")
     else:
         progress.log("Total size unknown; reporting bytes downloaded.")
 
-    # HF stores blobs (complete + *.incomplete in-progress) at:
-    # {HF_HUB_CACHE}/models--{org}--{name}/blobs/
     blobs_dir = (
         _Path(HF_HUB_CACHE)
         / f"models--{repo_id.replace('/', '--')}"
@@ -232,12 +351,11 @@ def _default_runner(repo_id: str, progress: Progress) -> None:
         except OSError:
             return 0
 
-    # Bytes already cached before this download started (resume scenario).
     baseline = _dir_bytes(blobs_dir)
     if baseline > 0:
-        progress.add_bytes(baseline)  # show pre-cached bytes immediately
+        progress.add_bytes(baseline)
 
-    _polled: list[int] = [0]  # bytes reported so far via polling (delta from baseline)
+    _polled: list[int] = [0]
     _stop = threading.Event()
 
     def _poll() -> None:
@@ -251,9 +369,50 @@ def _default_runner(repo_id: str, progress: Progress) -> None:
 
     poll_thread = threading.Thread(target=_poll, daemon=True, name="dl-poll")
     poll_thread.start()
+
+    ctx = mp.get_context("spawn")
+    result_q: mp.Queue = ctx.Queue()
+    proc = ctx.Process(
+        target=_snapshot_worker,
+        args=(
+            repo_id,
+            allow_patterns,
+            ignore_patterns,
+            os.environ.get("HF_HOME"),
+            os.environ.get("HUGGINGFACE_HUB_CACHE"),
+            result_q,
+        ),
+        daemon=True,
+    )
+    progress.register_process(proc)
+    proc.start()
     try:
-        snapshot_download(repo_id)
+        while proc.is_alive():
+            if progress.cancelled():
+                proc.terminate()
+                proc.join(timeout=8)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=2)
+                raise DownloadCancelled()
+            time.sleep(0.35)
+
+        status: str | None = None
+        detail: str | None = None
+        try:
+            while not result_q.empty():
+                status, detail = result_q.get_nowait()
+        except Exception:  # noqa: BLE001
+            pass
+
+        if progress.cancelled():
+            raise DownloadCancelled()
+        if status == "err":
+            raise RuntimeError(detail or "download failed")
+        if status != "ok" and proc.exitcode not in (0, None):
+            raise RuntimeError(f"download process exited with code {proc.exitcode}")
         progress.log("Download complete.")
     finally:
+        progress.register_process(None)
         _stop.set()
         poll_thread.join(timeout=2.0)

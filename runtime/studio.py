@@ -920,7 +920,7 @@ def _check_system_deps() -> None:
 _FALLBACK_CATALOG = [
     ("vibevoice", "VibeVoice-1.5B", "~5.4 GB"),
     ("kokoro", "Kokoro-82M", "~350 MB"),
-    ("chatterbox", "Chatterbox V3", "~500 MB"),
+    ("chatterbox", "Chatterbox Multilingual", "~3.2 GB"),
 ]
 
 

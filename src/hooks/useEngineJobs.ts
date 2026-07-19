@@ -155,6 +155,12 @@ export function useEngineJobs(
             );
           } else if (s.state === "done") {
             finish(key, "done", { message: "Download complete", percent: 100, meta });
+          } else if (s.state === "cancelled") {
+            finish(key, "error", {
+              error: "Download cancelled",
+              message: "Cancelled",
+              log: s.log ?? [],
+            });
           } else if (s.state === "error") {
             finish(key, "error", {
               error: s.error ?? "Download failed",
@@ -248,6 +254,27 @@ export function useEngineJobs(
     [clearTimer, client, finish, poll],
   );
 
+  const cancelJob = useCallback(
+    async (kind: EngineJobKind, engineName: string) => {
+      const key = jobKey(kind, engineName);
+      if (kind !== "download") return;
+      try {
+        await client.cancelDownload(engineName);
+      } catch (e) {
+        finish(key, "error", {
+          error: e instanceof Error ? e.message : String(e),
+          message: "Failed",
+        });
+        return;
+      }
+      finish(key, "error", {
+        error: "Download cancelled",
+        message: "Cancelled",
+      });
+    },
+    [client, finish],
+  );
+
   const dismissJob = useCallback((key: string) => {
     clearTimer(key);
     started.current.delete(key);
@@ -323,6 +350,7 @@ export function useEngineJobs(
     recentDone,
     recentError,
     startJob,
+    cancelJob,
     dismissJob,
     adoptDownload,
     jobForEngine,

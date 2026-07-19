@@ -2,6 +2,7 @@
 and the /download API. Uses injected fakes — no network, no real weights."""
 
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -99,7 +100,26 @@ def test_download_error_sets_error_state():
 def test_start_rejects_non_downloadable_engine():
     dl = ModelDownloader(runner=lambda r, p: None)
     with pytest.raises(ValueError):
-        dl.start("chatterbox")
+        dl.start("musicgen")
+
+
+def test_cancel_stops_download():
+    started = threading.Event()
+    def runner(repo_id, prog):
+        started.set()
+        for _ in range(200):
+            if prog.cancelled():
+                from backend.services.model_download import DownloadCancelled
+                raise DownloadCancelled()
+            time.sleep(0.02)
+    dl = ModelDownloader(runner=runner)
+    dl.start("kokoro")
+    assert started.wait(2.0)
+    s = dl.cancel()
+    assert s["state"] == "cancelled"
+    assert s["error"] == "Cancelled"
+    _wait(dl)
+    assert dl.status()["state"] == "cancelled"
 
 
 def test_start_coalesces_while_downloading():
@@ -199,6 +219,28 @@ def test_download_endpoint_start_and_status():
     assert s["state"] == "done"
     assert s["downloaded_bytes"] == 10
     assert s["percent"] == 100.0
+
+
+def test_download_endpoint_cancel():
+    started = threading.Event()
+
+    def runner(repo_id, prog):
+        started.set()
+        for _ in range(200):
+            if prog.cancelled():
+                from backend.services.model_download import DownloadCancelled
+                raise DownloadCancelled()
+            time.sleep(0.02)
+
+    dl = ModelDownloader(runner=runner)
+    client = _make_client(dl)
+    assert client.post("/api/engines/kokoro/download").status_code == 200
+    assert started.wait(2.0)
+    r = client.post("/api/engines/kokoro/download/cancel")
+    assert r.status_code == 200
+    assert r.json()["state"] == "cancelled"
+    _wait(dl)
+    assert client.get("/api/engines/kokoro/download").json()["state"] == "cancelled"
 
 
 def test_start_accepts_omnivoice():

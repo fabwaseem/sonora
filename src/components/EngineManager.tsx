@@ -357,6 +357,13 @@ export function EngineManager({
             await jobsApi.startJob(sheet.kind, sheet.name, sheet.displayName);
           }}
           onHide={onCloseSheet}
+          onCancel={
+            sheet.kind === "download"
+              ? async () => {
+                  await jobsApi.cancelJob("download", sheet.name);
+                }
+              : undefined
+          }
           onDismiss={() => {
             const key = `${sheet.kind}:${sheet.name}`;
             jobsApi.dismissJob(key);

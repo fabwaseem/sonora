@@ -203,6 +203,20 @@ def start_download(name: str, downloader=Depends(get_model_downloader)) -> Downl
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/{name}/download/cancel", response_model=DownloadStatusModel)
+def cancel_download(name: str, downloader=Depends(get_model_downloader)) -> DownloadStatusModel:
+    """Cancel an in-flight weight download for this engine (no-op if idle)."""
+    if name not in _DOWNLOADABLE:
+        raise HTTPException(status_code=400, detail=f"{name} is not downloadable")
+    status = downloader.status()
+    if status.get("engine") and status["engine"] != name and status.get("state") == "downloading":
+        raise HTTPException(
+            status_code=400,
+            detail=f"a download for {status['engine']} is in progress, not {name}",
+        )
+    return DownloadStatusModel(**downloader.cancel())
+
+
 @router.get("/{name}/delete-weights", response_model=DeleteWeightsStatusModel)
 def delete_weights_status(name: str, deleter=Depends(get_model_deleter)) -> DeleteWeightsStatusModel:
     """Current weight-deletion state."""

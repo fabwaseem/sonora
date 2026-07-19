@@ -14,21 +14,37 @@ from pathlib import Path
 _BACKEND_ROOT = Path(__file__).resolve().parent.parent  # backend/
 
 # Ordered: drives display order in the picker.
-MODEL_CATALOG: dict[str, dict[str, str]] = {
+# Optional ``allow_patterns`` / ``ignore_patterns`` limit HF snapshot downloads
+# to the files the engine actually loads (some Hub repos ship demos/extras).
+MODEL_CATALOG: dict[str, dict] = {
     "vibevoice": {
         "repo_id": "vibevoice/VibeVoice-1.5B",
         "size": "~5.4 GB",
         "label": "VibeVoice-1.5B",
+        "ignore_patterns": ["figures/**"],
     },
     "kokoro": {
         "repo_id": "hexgrad/Kokoro-82M",
         "size": "~350 MB",
         "label": "Kokoro-82M",
+        # Skip demo samples / eval images; keep weights + voice packs.
+        "ignore_patterns": ["samples/**", "eval/**"],
     },
     "chatterbox": {
         "repo_id": "ResembleAI/chatterbox",
-        "size": "~500 MB",
-        "label": "Chatterbox V3",
+        # Hub repo is ~14 GB (v1/v2/v3 + English + safetensors duplicates).
+        # chatterbox-tts Multilingual only needs these (~3.2 GB). "500M" on
+        # their site means parameters, not megabytes.
+        "size": "~3.2 GB",
+        "label": "Chatterbox Multilingual",
+        "allow_patterns": [
+            "ve.pt",
+            "t3_mtl23ls_v2.safetensors",
+            "s3gen.pt",
+            "grapheme_mtl_merged_expanded_v1.json",
+            "conds.pt",
+            "Cangjie5_TC.json",
+        ],
     },
     "omnivoice": {
         "repo_id": "k2-fsa/OmniVoice",
@@ -42,7 +58,7 @@ MODEL_CATALOG: dict[str, dict[str, str]] = {
     },
     "qwen": {
         "repo_id": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-        "size": "~3.5 GB",
+        "size": "~4.5 GB",
         "label": "Qwen3-TTS CustomVoice",
     },
     # Speech-to-text, not a TTS engine — lives in AsrService, not EngineManager.
@@ -83,7 +99,14 @@ def download_models(keys: list[str], models_dir: Path | str | None = None) -> No
     for key in keys:
         spec = MODEL_CATALOG[key]
         print(f"[models] Downloading {spec['label']} ({spec['size']}) …", flush=True)
-        snapshot_download(repo_id=spec["repo_id"])
+        kwargs: dict = {"repo_id": spec["repo_id"]}
+        patterns = spec.get("allow_patterns")
+        if patterns:
+            kwargs["allow_patterns"] = patterns
+        ignore = spec.get("ignore_patterns")
+        if ignore:
+            kwargs["ignore_patterns"] = ignore
+        snapshot_download(**kwargs)
         print(f"[models] {spec['label']} ready.", flush=True)
 
 

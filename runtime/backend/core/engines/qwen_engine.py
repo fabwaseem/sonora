@@ -78,7 +78,7 @@ class QwenEngine(Engine):
     description = (
         "Alibaba Qwen's 1.7B TTS with 9 premium voices, free-text style "
         "control, and 10 languages. Runs in its own isolated environment. "
-        "~3.5 GB weights download on first use."
+        "~4.5 GB weights download on first use."
     )
 
     def __init__(

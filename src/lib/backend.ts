@@ -156,9 +156,9 @@ export const MODEL_SIZE_LABEL: Record<string, string> = {
   kokoro: "~350 MB",
   omnivoice: "~3.3 GB",
   voxcpm: "~5 GB",
-  qwen: "~3.5 GB",
+  qwen: "~4.5 GB",
   whisper: "~1.6 GB",
-  chatterbox: "~500 MB weights",
+  chatterbox: "~3.2 GB weights",
 };
 
 export interface HealthResponse {
@@ -206,7 +206,7 @@ export interface InstallStatus {
 
 export interface DownloadStatus {
   engine: string | null;
-  state: "idle" | "downloading" | "done" | "error";
+  state: "idle" | "downloading" | "done" | "error" | "cancelled";
   percent: number | null;
   downloaded_bytes: number;
   total_bytes: number | null;
@@ -428,6 +428,11 @@ export function createBackend(baseUrl: string) {
 
     getDownloadStatus: async (name: string) =>
       jsonOrThrow<DownloadStatus>(await fetch(eng(api, name, "/download"))),
+
+    cancelDownload: async (name: string) =>
+      jsonOrThrow<DownloadStatus>(
+        await fetch(eng(api, name, "/download/cancel"), { method: "POST" }),
+      ),
 
     startDeleteWeights: async (name: string) =>
       jsonOrThrow<DeleteWeightsStatus>(

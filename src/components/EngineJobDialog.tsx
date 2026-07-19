@@ -51,6 +51,8 @@ interface EngineJobDialogProps {
   onStart: () => Promise<void>;
   /** Hide without canceling — job keeps running. */
   onHide: () => void;
+  /** Cancel an in-flight download (weights only). */
+  onCancel?: () => Promise<void>;
   onDismiss: () => void;
 }
 
@@ -62,6 +64,7 @@ export function EngineJobDialog({
   autoStart = false,
   onStart,
   onHide,
+  onCancel,
   onDismiss,
 }: EngineJobDialogProps) {
   const needsConfirm =
@@ -71,6 +74,7 @@ export function EngineJobDialog({
     needsConfirm && (!job || job.phase !== "running"),
   );
   const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
   const size = MODEL_SIZE_LABEL[engineName] ?? "";
 
@@ -108,6 +112,16 @@ export function EngineJobDialog({
       await onStart();
     } finally {
       setStarting(false);
+    }
+  };
+
+  const requestCancel = async () => {
+    if (!onCancel || cancelling) return;
+    setCancelling(true);
+    try {
+      await onCancel();
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -200,8 +214,9 @@ export function EngineJobDialog({
 
               {busy ? (
                 <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">
-                  This runs in the background. Hide to keep generating with your
-                  current engine — progress stays on the Engines button.
+                  {kind === "download"
+                    ? "This runs in the background. Hide to keep generating, or Cancel to stop the download."
+                    : "This runs in the background. Hide to keep generating with your current engine — progress stays on the Engines button."}
                 </p>
               ) : null}
 
@@ -268,13 +283,24 @@ export function EngineJobDialog({
                   Dismiss
                 </Button>
               ) : (
-                <Button
-                  variant="default"
-                  icon={ArrowSquareOut}
-                  onClick={onHide}
-                >
-                  Hide & continue
-                </Button>
+                <>
+                  {kind === "download" && onCancel ? (
+                    <Button
+                      variant="secondary"
+                      disabled={cancelling}
+                      onClick={() => void requestCancel()}
+                    >
+                      {cancelling ? "Cancelling…" : "Cancel download"}
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="default"
+                    icon={ArrowSquareOut}
+                    onClick={onHide}
+                  >
+                    Hide & continue
+                  </Button>
+                </>
               )}
             </>
           )}

@@ -78,8 +78,8 @@ class ChatterboxEngine(Engine):
     license = "MIT"
     model_url = "https://huggingface.co/ResembleAI/chatterbox"
     description = (
-        "Resemble AI's 0.5B multilingual TTS. 23 languages, voice cloning, "
-        "watermarked output. Runs in its own isolated environment. ~500 MB."
+        "Resemble AI's 0.5B-parameter multilingual TTS. 23 languages, voice "
+        "cloning, watermarked output. Isolated env. ~3.2 GB download."
     )
 
     def __init__(
@@ -176,9 +176,14 @@ class ChatterboxEngine(Engine):
         # Chatterbox weights live in the shared HF cache (backend/models/), which
         # both the main process and the isolated worker read. Probe it so the UI
         # can gate the Delete-weights button. Mirrors OmniVoiceEngine.downloaded().
+        from backend.scripts.download_models import MODEL_CATALOG
+
         from ..model_cache import model_downloaded
 
-        return model_downloaded(self._model_id)
+        return model_downloaded(
+            self._model_id,
+            allow_patterns=MODEL_CATALOG.get("chatterbox", {}).get("allow_patterns"),
+        )
 
     def engine_info(self) -> dict[str, Any]:
         # Report the device the worker actually resolved to once loaded; before
