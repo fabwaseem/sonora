@@ -1,0 +1,33 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+
+# Dependencies / build
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+
+# Tauri
+src-tauri/target
+
+# Runtime installs (created on first setup)
+runtime/backend/venv/
+runtime/backend/venv-*/
+runtime/backend/models/
+runtime/backend/cache/
+runtime/backend/uploads/
+runtime/backend/.desktop-ready
+runtime/backend/.desktop-env-ready
+runtime/backend/.last_engine
+runtime/**/__pycache__/
+runtime/**/*.pyc
+runtime/backend/.uv-cache/
+.uv-cache/

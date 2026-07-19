@@ -1,0 +1,22 @@
+# Non-torch deps for Chatterbox Multilingual V3 (isolated env).
+#
+# studio.py installs CUDA torch(+torchaudio) FIRST, then `chatterbox-tts`
+# with --no-deps, then this file. That keeps Blackwell (RTX 50-series /
+# sm_120) on torch>=2.7+cu128 instead of letting the package pin pull
+# torch==2.6.0 (CPU / no sm_120 kernels).
+#
+# Keep in sync with chatterbox-tts Requires-Dist (minus torch/torchaudio).
+numpy>=1.24.0,<2.0.0; python_version < "3.13"
+numpy>=2.0.0; python_version >= "3.13"
+librosa==0.11.0
+s3tokenizer
+transformers==5.2.0
+diffusers==0.29.0
+resemble-perth>=1.0.0
+conformer==0.3.2
+safetensors==0.5.3
+spacy-pkuseg
+pykakasi==2.3.0
+gradio==6.8.0
+pyloudnorm
+omegaconf

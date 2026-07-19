@@ -1,0 +1,1598 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowsClockwise,
+  CaretDown,
+  CaretRight,
+  CircleNotch,
+  ClosedCaptioning,
+  MagicWand,
+  Microphone,
+  MusicNotes,
+  SpeakerHigh,
+  Waveform,
+  X,
+} from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import { BootScreen } from "@/components/BootScreen";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { GenerateDock } from "@/components/GenerateDock";
+import { PlayerScreen } from "@/components/PlayerScreen";
+import { RecentTakesPanel } from "@/components/RecentTakesPanel";
+// import { SessionTakesBox } from "@/components/SessionTakesBox";
+import { VoicesManagerScreen } from "@/components/VoicesManagerScreen";
+import { ToastHost, type ToastItem } from "@/components/ToastHost";
+import { EngineManager } from "@/components/EngineManager";
+import type { EngineJobKind } from "@/components/EngineJobDialog";
+import { useEngineJobs } from "@/hooks/useEngineJobs";
+import { api as desktopApi } from "@/lib/api";
+import {
+  createBackend,
+  DOWNLOADABLE,
+  engineNeedsWeightDownload,
+  enginesForVoice,
+  voiceUsableByEngine,
+  type BackendClient,
+  type EngineInfo,
+  type Voice,
+} from "@/lib/backend";
+import {
+  downloadBlob,
+  WavPlayer,
+  wordCount,
+} from "@/lib/audio";
+import {
+  getCfgHints,
+  getDefaultCfgForEngine,
+  isFilterLangEngine,
+  isSynthLangEngine,
+  estimateGenerationSec,
+  QUALITY_TIMESTEPS,
+  QWEN_DEFAULTS,
+  type VoxQuality,
+} from "@/lib/engineHints";
+import {
+  cycleRepeatMode,
+  readAutoplayNext,
+  readRepeatMode,
+  writeAutoplayNext,
+  writeRepeatMode,
+  type RepeatMode,
+} from "@/lib/playbackPrefs";
+import { cacheEntryToTake, takeFilename, type GenerationTake } from "@/lib/takes";
+import { cn } from "@/lib/utils";
+import { AudioTransportBar } from "@/components/AudioTransportBar";
+import { GlobalTransportHost } from "@/components/GlobalTransportHost";
+
+const SAMPLE_SCRIPTS: { id: string; label: string; text: string }[] = [
+  {
+    id: "welcome",
+    label: "Welcome",
+    text: "Welcome to Voice Studio. This is running fully offline on your machine — pick a voice, type a line, and generate.",
+  },
+  {
+    id: "narration",
+    label: "English narration",
+    text: "The morning fog rolled in from the bay, slow and deliberate, as if the city itself were exhaling. Elena pulled her coat tighter and walked faster, the streetlights still casting pale halos into the grey.",
+  },
+  {
+    id: "howto",
+    label: "How-to blurb",
+    text: "Welcome! In the next two minutes I'll show you how to set up a fully local text-to-speech pipeline. Everything runs on your own machine, so your scripts and voices never leave your computer.",
+  },
+  {
+    id: "product",
+    label: "Product intro",
+    text: "Meet the new way to create voiceovers. Write once, hear it instantly, and export studio-quality audio without uploading a single file to the cloud.",
+  },
+  {
+    id: "urdu",
+    label: "Urdu narration",
+    text: "خوش آمدید! یہ آواز مکمل طور پر آپ کے اپنے کمپیوٹر پر بنائی جا رہی ہے، بغیر انٹرنیٹ کے۔ آپ کوئی بھی تحریر لکھیں اور اسے قدرتی آواز میں سنیں۔",
+  },
+  {
+    id: "hindi",
+    label: "Hindi narration",
+    text: "स्वागत है! यह आवाज़ पूरी तरह आपके अपने कंप्यूटर पर बनाई जा रही है, बिना इंटरनेट के। आप कोई भी पाठ लिखें और उसे प्राकृतिक आवाज़ में सुनें।",
+  },
+];
+
+const SAMPLE = SAMPLE_SCRIPTS[0].text;
+
+const AVATAR_GRADIENTS = [
+  "linear-gradient(135deg, #6366f1, #ec4899)",
+  "linear-gradient(135deg, #06b6d4, #3b82f6)",
+  "linear-gradient(135deg, #f59e0b, #ef4444)",
+  "linear-gradient(135deg, #10b981, #14b8a6)",
+  "linear-gradient(135deg, #8b5cf6, #6366f1)",
+  "linear-gradient(135deg, #f43f5e, #fb923c)",
+  "linear-gradient(135deg, #0ea5e9, #22d3ee)",
+  "linear-gradient(135deg, #a855f7, #f472b6)",
+];
+
+function avatarFor(id: string): string {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return AVATAR_GRADIENTS[h % AVATAR_GRADIENTS.length];
+}
+
+type StudioMode = "tts" | "player" | "stt" | "voices";
+
+interface StudioShellProps {
+  backendUrl: string;
+}
+
+export function StudioShell({ backendUrl }: StudioShellProps) {
+  const client = useMemo(() => createBackend(backendUrl), [backendUrl]);
+  const [voices, setVoices] = useState<Voice[]>([]);
+  const [engines, setEngines] = useState<EngineInfo[]>([]);
+  const [activeEngine, setActiveEngine] = useState<string | null>(null);
+  const [voiceId, setVoiceId] = useState<string | null>(null);
+  const [text, setText] = useState(SAMPLE);
+  const [cfg, setCfg] = useState(1.3);
+  const [exaggeration, setExaggeration] = useState(0.5);
+  const [synthLanguage, setSynthLanguage] = useState("");
+  const [quality, setQuality] = useState<VoxQuality>(() => {
+    try {
+      const v = localStorage.getItem("vs.voxcpm.quality");
+      if (v === "fast" || v === "balanced" || v === "high") return v;
+    } catch {
+      /* ignore */
+    }
+    return "balanced";
+  });
+  const [kokoroSpeed, setKokoroSpeed] = useState(1);
+  const [qwenParams, setQwenParams] = useState({ ...QWEN_DEFAULTS });
+  const [busy, setBusy] = useState(false);
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
+  const [booting, setBooting] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [meta, setMeta] = useState<string | null>(null);
+  const [device, setDevice] = useState<string | null>(null);
+  const [takes, setTakes] = useState<GenerationTake[]>([]);
+  const [sessionTakes, setSessionTakes] = useState<GenerationTake[]>([]);
+  const [playerTakeId, setPlayerTakeId] = useState<string | null>(null);
+  const [loadedTakeId, setLoadedTakeId] = useState<string | null>(null);
+  const [playerUi, setPlayerUi] = useState({
+    playing: false,
+    currentTime: 0,
+    duration: 0,
+    volume: 1,
+    muted: false,
+    ended: false,
+  });
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() =>
+    readRepeatMode(),
+  );
+  const [autoplayNext, setAutoplayNext] = useState(() => readAutoplayNext());
+  const [globalBarOpen, setGlobalBarOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [switchingTo, setSwitchingTo] = useState<string | null>(null);
+  const [mode, setMode] = useState<StudioMode>("tts");
+  const [langFilter, setLangFilter] = useState<string>("all");
+  const [sampleOpen, setSampleOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<GenerationTake | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [jobSheet, setJobSheet] = useState<{
+    kind: EngineJobKind;
+    name: string;
+    displayName: string;
+    autoStart?: boolean;
+  } | null>(null);
+  const playerRef = useRef(new WavPlayer());
+  const audioBytesRef = useRef(new Map<string, ArrayBuffer>());
+  const naturalEndRef = useRef<() => void>(() => {});
+  const playbackPrefsRef = useRef({
+    repeatMode: readRepeatMode() as RepeatMode,
+    autoplayNext: readAutoplayNext(),
+  });
+
+  useEffect(() => {
+    playbackPrefsRef.current = { repeatMode, autoplayNext };
+  }, [repeatMode, autoplayNext]);
+
+  const cycleRepeat = useCallback(() => {
+    setRepeatMode((prev) => {
+      const next = cycleRepeatMode(prev);
+      writeRepeatMode(next);
+      return next;
+    });
+  }, []);
+
+  const toggleAutoplay = useCallback(() => {
+    setAutoplayNext((prev) => {
+      const next = !prev;
+      writeAutoplayNext(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const player = playerRef.current;
+    const unsub = player.subscribe(setPlayerUi);
+    const unsubEnded = player.onEnded(() => naturalEndRef.current());
+    return () => {
+      unsub();
+      unsubEnded();
+      player.dispose();
+    };
+  }, []);
+
+  const voiceNameOf = useCallback(
+    (id: string) => voices.find((v) => v.id === id)?.name,
+    [voices],
+  );
+
+  const refreshTakes = useCallback(async () => {
+    try {
+      const data = await client.listCache();
+      setTakes(
+        data.entries.map((e) => cacheEntryToTake(e, voiceNameOf)),
+      );
+    } catch {
+      /* cache list optional during early boot */
+    }
+  }, [client, voiceNameOf]);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback((toast: Omit<ToastItem, "id"> & { id?: string }) => {
+    const id = toast.id ?? crypto.randomUUID();
+    setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
+    return id;
+  }, []);
+
+  const ensureTakeLoaded = useCallback(
+    async (take: GenerationTake) => {
+      if (loadedTakeId === take.id) return;
+      playerRef.current.stop();
+      let bytes = audioBytesRef.current.get(take.id);
+      if (!bytes) {
+        bytes = await client.fetchCacheAudio(take.id);
+        audioBytesRef.current.set(take.id, bytes);
+      }
+      await playerRef.current.load(bytes, take.sampleRate);
+      setLoadedTakeId(take.id);
+    },
+    [client, loadedTakeId],
+  );
+
+  const findTake = useCallback(
+    (id: string) =>
+      sessionTakes.find((t) => t.id === id) ?? takes.find((t) => t.id === id),
+    [sessionTakes, takes],
+  );
+
+  const applyEngineList = useCallback(
+    (list: EngineInfo[], active: string | null) => {
+      setEngines(list);
+      setActiveEngine((prev) => {
+        // Only reset knobs when the active engine actually changes —
+        // softRefresh after generate must not wipe speed / CFG / etc.
+        if (prev !== active) {
+          setCfg(getDefaultCfgForEngine(active));
+          setExaggeration(0.5);
+          setSynthLanguage("");
+          setKokoroSpeed(1);
+          setQwenParams({ ...QWEN_DEFAULTS });
+        }
+        return active;
+      });
+    },
+    [],
+  );
+
+  const refresh = useCallback(
+    async (api: BackendClient) => {
+      setBooting(true);
+      setError(null);
+      let lastErr: unknown = null;
+      for (let i = 0; i < 12; i++) {
+        try {
+          const health = await api.health();
+          setDevice(health.device ?? null);
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+      if (lastErr) {
+        setError(lastErr instanceof Error ? lastErr.message : String(lastErr));
+        setBooting(false);
+        return;
+      }
+
+      try {
+        const eng = await api.listEngines();
+        applyEngineList(eng.engines, eng.active);
+      } catch (e) {
+        setMeta(e instanceof Error ? e.message : String(e));
+      }
+
+      try {
+        const voiceList = await api.listVoices();
+        setVoices(voiceList);
+        const data = await api.listCache();
+        const lookup = (id: string) =>
+          voiceList.find((v) => v.id === id)?.name;
+        setTakes(data.entries.map((e) => cacheEntryToTake(e, lookup)));
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBooting(false);
+      }
+    },
+    [applyEngineList],
+  );
+
+  const softRefresh = useCallback(async () => {
+    try {
+      const eng = await client.listEngines();
+      applyEngineList(eng.engines, eng.active);
+      const voiceList = await client.listVoices();
+      setVoices(voiceList);
+      const health = await client.health();
+      setDevice(health.device ?? null);
+      await refreshTakes();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [applyEngineList, client, refreshTakes]);
+
+  useEffect(() => {
+    if (!busy) {
+      setGenElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setGenElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [busy]);
+
+  const jobsApiRef = useRef<ReturnType<typeof useEngineJobs> | null>(null);
+  const jobsApi = useEngineJobs(client, (job) => {
+    void softRefresh();
+    if (job.kind === "install" && DOWNLOADABLE.has(job.engineName)) {
+      void (async () => {
+        const api = jobsApiRef.current;
+        try {
+          api?.dismissJob(`install:${job.engineName}`);
+          const eng = await client.listEngines();
+          const info = eng.engines.find((e) => e.name === job.engineName);
+          if (!info || info.downloaded) {
+            setMeta(`${job.displayName} environment ready.`);
+            return;
+          }
+          await api?.startJob("download", job.engineName, job.displayName);
+          setJobSheet(null);
+          setMeta(`Installed ${job.displayName} — downloading weights…`);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e));
+        }
+      })();
+    } else if (job.kind === "install") {
+      setMeta(`${job.displayName} environment ready.`);
+    } else if (job.kind === "download") {
+      setMeta(`${job.displayName} weights ready — you can Switch.`);
+    }
+  });
+  jobsApiRef.current = jobsApi;
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      for (const e of engines) {
+        if (!DOWNLOADABLE.has(e.name) || e.downloaded || !e.installed) continue;
+        try {
+          const s = await client.getDownloadStatus(e.name);
+          if (cancelled) return;
+          if (s.state === "downloading") {
+            jobsApi.adoptDownload(e.name, e.display_name);
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engines.map((e) => `${e.name}:${e.downloaded}`).join("|")]);
+
+  const primaryRunning = jobsApi.runningJobs[0] ?? null;
+  const primaryDone = jobsApi.recentDone[0] ?? null;
+  const primaryError = jobsApi.recentError[0] ?? null;
+
+  const switchEngine = useCallback(
+    async (name: string) => {
+      if (name === activeEngine) {
+        setManagerOpen(false);
+        return;
+      }
+      const target = engines.find((e) => e.name === name);
+      if (target && engineNeedsWeightDownload(target)) {
+        setManagerOpen(true);
+        setJobSheet({
+          kind: "download",
+          name,
+          displayName: target.display_name,
+          autoStart: true,
+        });
+        return;
+      }
+
+      setSwitchingTo(name);
+      setError(null);
+      setMeta(`Activating ${target?.display_name ?? name}…`);
+      playerRef.current.stop();
+      setLoadedTakeId(null);
+      setPlayerTakeId(null);
+      try {
+        await client.activateEngine(name);
+        if (target?.downloaded) {
+          setMeta(`Loading ${target.display_name} into memory…`);
+          try {
+            await client.loadEngine(name);
+          } catch {
+            /* synth will retry */
+          }
+        }
+        await softRefresh();
+        setManagerOpen(false);
+        setMeta(`Switched to ${target?.display_name ?? name}`);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSwitchingTo(null);
+      }
+    },
+    [activeEngine, client, engines, softRefresh],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await refresh(client);
+      } catch (e) {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : String(e));
+          setBooting(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      playerRef.current.stop();
+    };
+  }, [client, refresh]);
+
+  const activeInfo = engines.find((e) => e.name === activeEngine) ?? null;
+  const supportsCloning = activeInfo?.supports_voice_cloning ?? false;
+  const cfgHints = getCfgHints(activeEngine);
+  const filterByLang = isFilterLangEngine(activeEngine);
+  const synthLang = isSynthLangEngine(
+    activeEngine,
+    activeInfo?.languages.length ?? 0,
+  );
+  const isChatterbox = activeEngine === "chatterbox";
+  const isVoxcpm = activeEngine === "voxcpm";
+  const isQwen = activeEngine === "qwen";
+  const isKokoro = activeEngine === "kokoro";
+  const showCfg = !cfgHints.noop;
+
+  const displayedVoices = useMemo(() => {
+    const base = voices.filter((v) =>
+      voiceUsableByEngine(v, activeEngine, supportsCloning),
+    );
+    if (!filterByLang || langFilter === "all") return base;
+    const needle = langFilter.toLowerCase();
+    return base.filter(
+      (v) => (v.language ?? "").toLowerCase() === needle,
+    );
+  }, [voices, activeEngine, supportsCloning, langFilter, filterByLang]);
+
+  const filterLanguages = useMemo(() => {
+    if (!filterByLang) return [];
+    if (activeInfo?.languages.length) return activeInfo.languages;
+    // Fallback if engine languages are missing: distinct voice language codes.
+    const codes = new Set<string>();
+    for (const v of voices) {
+      if (voiceUsableByEngine(v, activeEngine, supportsCloning) && v.language) {
+        codes.add(v.language.toLowerCase());
+      }
+    }
+    return Array.from(codes)
+      .sort()
+      .map((code) => ({ code, label: code }));
+  }, [filterByLang, activeInfo, voices, activeEngine, supportsCloning]);
+
+  useEffect(() => {
+    if (langFilter === "all") return;
+    if (!filterLanguages.some((l) => l.code === langFilter)) {
+      setLangFilter("all");
+    }
+  }, [filterLanguages, langFilter]);
+
+  useEffect(() => {
+    if (displayedVoices.length === 0) {
+      setVoiceId(null);
+      return;
+    }
+    setVoiceId((prev) => {
+      if (prev && displayedVoices.some((v) => v.id === prev)) return prev;
+      return displayedVoices[0]?.id ?? null;
+    });
+  }, [displayedVoices]);
+
+  const selected = displayedVoices.find((v) => v.id === voiceId) ?? null;
+  const chars = text.length;
+  const words = wordCount(text);
+  const est = estimateGenerationSec({
+    engineName: activeEngine,
+    text,
+    device,
+    kokoroSpeed,
+    voxQuality: quality,
+  });
+
+  const generate = async () => {
+    if (!voiceId || !text.trim() || busy) return;
+    if (
+      selected &&
+      !voiceUsableByEngine(selected, activeEngine, supportsCloning)
+    ) {
+      const alts = enginesForVoice(selected, engines);
+      const hint =
+        alts.length > 0
+          ? ` Switch to ${alts.map((e) => e.display_name).join(", ")} to use this voice.`
+          : " Open Custom voices to pick a compatible engine.";
+      setError(
+        `Voice "${selected.name}" isn’t supported by ${activeInfo?.display_name ?? activeEngine}.${hint}`,
+      );
+      return;
+    }
+    // Keep current playback untouched while synthesizing; swap to the
+    // new take only after generation finishes.
+    setBusy(true);
+    setGenElapsedSec(0);
+    setError(null);
+    const onCpu = (device ?? "").toLowerCase().includes("cpu");
+    setMeta(onCpu ? "Running on CPU — keep waiting…" : "Synthesizing…");
+    try {
+      const script = text.trim();
+      const result = await client.synthesize(
+        script,
+        [{ name: "Speaker 1", voice: voiceId }],
+        {
+          ...(showCfg && !isChatterbox ? { cfgScale: cfg } : {}),
+          ...(isChatterbox ? { cfgWeight: cfg, exaggeration } : {}),
+          ...(synthLang && synthLanguage
+            ? { languageId: synthLanguage }
+            : {}),
+          ...(isVoxcpm
+            ? { inferenceSteps: QUALITY_TIMESTEPS[quality], cfgScale: cfg }
+            : {}),
+          ...(isKokoro ? { speed: kokoroSpeed } : {}),
+          ...(isQwen
+            ? {
+                temperature: qwenParams.temperature,
+                topP: qwenParams.topP,
+                topK: qwenParams.topK,
+                repetitionPenalty: qwenParams.repetitionPenalty,
+              }
+            : {}),
+        },
+      );
+      const durationSec =
+        result.durationSec > 0
+          ? result.durationSec
+          : result.audioData.byteLength / (result.sampleRate * 2);
+      const hash = result.cacheHash;
+      if (hash) {
+        audioBytesRef.current.set(hash, result.audioData);
+      }
+      await refreshTakes();
+      const takeForSession: GenerationTake = {
+        id: hash ?? `session-${Date.now()}`,
+        text: script,
+        name:
+          script.split(/\s+/).slice(0, 6).join(" ").slice(0, 48) || "Generation",
+        voiceName: selected?.name ?? "Voice",
+        voiceId,
+        engineName: activeEngine ?? "engine",
+        durationSec,
+        sampleRate: result.sampleRate,
+        createdAt: Date.now(),
+        sizeBytes: result.audioData.byteLength,
+        cacheHit: result.cacheHit,
+      };
+      if (!hash) {
+        audioBytesRef.current.set(takeForSession.id, result.audioData);
+      }
+      setSessionTakes((prev) => {
+        const next = [
+          takeForSession,
+          ...prev.filter((t) => t.id !== takeForSession.id),
+        ];
+        return next.slice(0, 30);
+      });
+
+      // Select + load the new take only after generation (may replace playhead).
+      await playerRef.current.load(result.audioData, result.sampleRate);
+      setLoadedTakeId(takeForSession.id);
+      setPlayerTakeId(takeForSession.id);
+      if (mode !== "player") setGlobalBarOpen(true);
+
+      setMeta(
+        `${durationSec.toFixed(1)}s · ${result.inferenceMs} ms${result.cacheHit ? " · cache" : ""}`,
+      );
+      void softRefresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setMeta(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const togglePlay = async () => {
+    const player = playerRef.current;
+    if (player.isPlaying) {
+      player.pause();
+      return;
+    }
+    await player.play();
+  };
+
+  const selectPlayerTake = async (id: string) => {
+    const take = findTake(id);
+    if (!take) return;
+    if (loadedTakeId !== id) {
+      await ensureTakeLoaded(take);
+    }
+    setPlayerTakeId(id);
+  };
+
+  const downloadTakeById = async (id: string) => {
+    const take = findTake(id);
+    if (!take) return;
+    try {
+      let bytes = audioBytesRef.current.get(id);
+      if (!bytes) {
+        bytes = await client.fetchCacheAudio(id);
+        audioBytesRef.current.set(id, bytes);
+      }
+      const filename = takeFilename(take);
+      downloadBlob(bytes, filename);
+      pushToast({
+        title: "Saved",
+        body: filename,
+        action: {
+          label: "Open folder",
+          onClick: () => {
+            void desktopApi.openDownloadsFolder().catch(() => {
+              /* ignore if invoke fails in browser preview */
+            });
+          },
+        },
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const requestDeleteTake = (id: string) => {
+    const take = takes.find((t) => t.id === id);
+    if (take) setDeleteTarget(take);
+  };
+
+  const confirmDeleteTake = async () => {
+    const take = deleteTarget;
+    if (!take) return;
+    setDeleteBusy(true);
+    try {
+      await client.deleteCacheEntry(take.id);
+      audioBytesRef.current.delete(take.id);
+      setSessionTakes((prev) => prev.filter((t) => t.id !== take.id));
+      if (playerTakeId === take.id) setPlayerTakeId(null);
+      if (loadedTakeId === take.id) {
+        playerRef.current.stop();
+        setLoadedTakeId(null);
+      }
+      setDeleteTarget(null);
+      await refreshTakes();
+      pushToast({
+        title: "Deleted",
+        body: "Removed from the studio cache.",
+        tone: "info",
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const playTakeFromList = async (id: string) => {
+    const take = findTake(id);
+    if (!take) return;
+    if (loadedTakeId === id && playerRef.current.isPlaying) {
+      playerRef.current.pause();
+      return;
+    }
+    setPlayerTakeId(id);
+    await ensureTakeLoaded(take);
+    await playerRef.current.play();
+  };
+
+  const skipPlayerTake = async (delta: -1 | 1) => {
+    const playlist =
+      mode === "player"
+        ? takes
+        : sessionTakes.length > 0
+          ? sessionTakes
+          : takes;
+    if (playlist.length === 0) return;
+    const currentId = playerTakeId ?? loadedTakeId;
+    const idx = playlist.findIndex((t) => t.id === currentId);
+    if (idx < 0) {
+      await selectPlayerTake(playlist[0].id);
+      return;
+    }
+    const wrap =
+      playbackPrefsRef.current.repeatMode === "all" && playlist.length > 1;
+    let nextIdx = idx + delta;
+    if (wrap) {
+      nextIdx = (idx + delta + playlist.length) % playlist.length;
+    } else {
+      nextIdx = Math.max(0, Math.min(playlist.length - 1, idx + delta));
+    }
+    const next = playlist[nextIdx];
+    if (!next || next.id === currentId) return;
+    const wasPlaying = playerRef.current.isPlaying;
+    await selectPlayerTake(next.id);
+    if (wasPlaying) await playerRef.current.play();
+  };
+
+  naturalEndRef.current = () => {
+    void (async () => {
+      const { repeatMode: rm, autoplayNext: ap } = playbackPrefsRef.current;
+      if (rm === "one") {
+        await playerRef.current.play();
+        return;
+      }
+
+      const playlist =
+        mode === "player"
+          ? takes
+          : sessionTakes.length > 0
+            ? sessionTakes
+            : takes;
+      const currentId = playerTakeId ?? loadedTakeId;
+      const shouldAdvance = rm === "all" || ap;
+
+      if (shouldAdvance && playlist.length > 0 && currentId) {
+        const idx = playlist.findIndex((t) => t.id === currentId);
+        if (idx >= 0) {
+          let nextIdx = idx + 1;
+          if (nextIdx >= playlist.length) {
+            if (rm === "all") nextIdx = 0;
+            else return;
+          }
+          if (nextIdx === idx) {
+            await playerRef.current.play();
+            return;
+          }
+          const next = playlist[nextIdx];
+          if (next) {
+            setPlayerTakeId(next.id);
+            await ensureTakeLoaded(next);
+            await playerRef.current.play();
+          }
+        }
+      }
+    })();
+  };
+
+  const transportPlaylist =
+    mode === "player"
+      ? takes
+      : sessionTakes.length > 0
+        ? sessionTakes
+        : takes;
+  const transportIndex = transportPlaylist.findIndex(
+    (t) => t.id === (playerTakeId ?? loadedTakeId),
+  );
+  const wrapNav = repeatMode === "all" && transportPlaylist.length > 1;
+  const canPrev = wrapNav || transportIndex > 0;
+  const canNext =
+    wrapNav ||
+    (transportIndex >= 0 && transportIndex < transportPlaylist.length - 1);
+
+  const applySample = (script: (typeof SAMPLE_SCRIPTS)[number]) => {
+    setText(script.text);
+    setError(null);
+    setSampleOpen(false);
+  };
+
+  const matchedSample = useMemo(() => {
+    const normalized = text.trim();
+    if (!normalized) return null;
+    return SAMPLE_SCRIPTS.find((s) => s.text.trim() === normalized) ?? null;
+  }, [text]);
+
+  const playerTake =
+    (playerTakeId ? findTake(playerTakeId) : null) ?? null;
+  const nowPlayingTake =
+    (loadedTakeId ? findTake(loadedTakeId) : null) ?? playerTake;
+
+  // Open the global dock when playback starts off the Player screen;
+  // hide immediately when entering Player (it has its own transport).
+  useEffect(() => {
+    if (mode === "player") {
+      setGlobalBarOpen(false);
+      return;
+    }
+    if (playerUi.playing && nowPlayingTake) {
+      setGlobalBarOpen(true);
+    }
+  }, [mode, playerUi.playing, nowPlayingTake]);
+
+  useEffect(() => {
+    if (mode !== "player" || takes.length === 0) return;
+    if (playerTakeId && findTake(playerTakeId)) return;
+    void selectPlayerTake(takes[0].id);
+  }, [mode, takes, playerTakeId, findTake]);
+
+  if (booting) {
+    return <BootScreen tone="connecting" />;
+  }
+
+  if (error && voices.length === 0 && !busy) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
+        <div className="panel max-w-md p-6">
+          <div className="text-[14px] font-medium text-[var(--color-fg)]">
+            Backend not reachable
+          </div>
+          <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-muted)]">
+            {error}
+          </p>
+          <Button className="mt-4" icon={ArrowsClockwise} onClick={() => void refresh(client)}>
+            Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const navItems: {
+    id: string;
+    label: string;
+    icon: typeof Waveform;
+    active?: boolean;
+    disabled?: boolean;
+    onClick?: () => void;
+  }[] = [
+    {
+      id: "tts",
+      label: "Text to speech",
+      icon: Waveform,
+      active: mode === "tts",
+      onClick: () => setMode("tts"),
+    },
+    {
+      id: "player",
+      label: "Player",
+      icon: SpeakerHigh,
+      active: mode === "player",
+      onClick: () => setMode("player"),
+    },
+    {
+      id: "stt",
+      label: "Speech to text",
+      icon: Microphone,
+      active: mode === "stt",
+      disabled: true,
+    },
+    {
+      id: "voices",
+      label: "Custom voices",
+      icon: MagicWand,
+      active: mode === "voices",
+      onClick: () => setMode("voices"),
+    },
+    { id: "changer", label: "Voice changer", icon: ArrowsClockwise, disabled: true },
+    { id: "dubbing", label: "Dubbing", icon: ClosedCaptioning, disabled: true },
+    { id: "sfx", label: "Text to SFX", icon: MusicNotes, disabled: true },
+  ];
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg)]">
+      {primaryRunning || primaryDone || primaryError ? (
+        <button
+          type="button"
+          onClick={() => setManagerOpen(true)}
+          className={cn(
+            "mx-3 mt-1 flex items-center gap-2 rounded-[12px] border px-3 py-2 text-left",
+            primaryRunning && "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)]",
+            primaryDone && "border-[var(--color-success)]/35 bg-[var(--color-success)]/10",
+            primaryError && "border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10",
+          )}
+        >
+          {primaryRunning ? (
+            <CircleNotch size={14} className="shrink-0 animate-spin text-[var(--color-accent)]" />
+          ) : primaryDone ? (
+            <span className="text-[var(--color-success)]">✓</span>
+          ) : (
+            <span className="text-[var(--color-danger)]">!</span>
+          )}
+          <div className="min-w-0 flex-1 truncate text-[12px] text-[var(--color-fg)]">
+            {primaryRunning
+              ? `${primaryRunning.displayName} — ${primaryRunning.meta ?? primaryRunning.message}`
+              : primaryDone
+                ? `${primaryDone.displayName} ready`
+                : `${primaryError?.displayName} failed`}
+          </div>
+          {primaryRunning?.percent != null ? (
+            <span className="font-mono text-[12px] text-[var(--color-accent)]">
+              {Math.round(primaryRunning.percent)}%
+            </span>
+          ) : null}
+          {(primaryDone || primaryError) && (
+            <button
+              type="button"
+              className="text-[var(--color-faint)] hover:text-[var(--color-fg)]"
+              onClick={(e) => {
+                e.stopPropagation();
+                const j = primaryDone ?? primaryError;
+                if (j) jobsApi.dismissJob(j.id);
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </button>
+      ) : null}
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-0 p-3 pt-2 lg:grid-cols-[220px_minmax(0,1fr)_300px] lg:gap-3">
+        {/* —— Left nav —— */}
+        <aside className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+          <div className="mb-6 flex items-center gap-2.5 px-1">
+            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--color-accent)] text-white">
+              <Waveform size={16} weight="bold" />
+            </div>
+            <span className="text-[15px] font-semibold tracking-tight text-[var(--color-fg)]">
+              Voice Studio
+            </span>
+          </div>
+
+          <nav className="flex flex-col gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="nav-pill"
+                  data-active={item.active ? "true" : "false"}
+                  disabled={item.disabled}
+                  onClick={item.onClick}
+                  title={item.disabled ? "Coming soon" : undefined}
+                >
+                  <Icon size={18} weight={item.active ? "fill" : "regular"} />
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="mt-auto space-y-3 pt-6">
+            {mode === "tts" ? (
+              <button
+                type="button"
+                onClick={() => setManagerOpen(true)}
+                className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]"
+                title="Open engine manager"
+              >
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-semibold tracking-tight text-[var(--color-fg)]">
+                      {activeInfo?.display_name ?? "No engine"}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--color-faint)]">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1",
+                          activeInfo?.loaded
+                            ? "text-[var(--color-success)]"
+                            : "text-[var(--color-muted)]",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            switchingTo
+                              ? "animate-pulse bg-[var(--color-accent)]"
+                              : activeInfo?.loaded
+                                ? "bg-[var(--color-success)]"
+                                : "bg-[var(--color-faint)]",
+                          )}
+                        />
+                        {switchingTo
+                          ? "Switching…"
+                          : activeInfo?.loaded
+                            ? "Loaded"
+                            : activeInfo
+                              ? "Ready"
+                              : "None"}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span>
+                        {device?.toLowerCase().includes("cuda")
+                          ? "GPU"
+                          : device?.toLowerCase().includes("cpu")
+                            ? "CPU"
+                            : device?.toLowerCase().includes("mps")
+                              ? "Apple GPU"
+                              : "Local"}
+                      </span>
+                      {activeInfo?.sample_rate ? (
+                        <>
+                          <span className="opacity-40">·</span>
+                          <span>
+                            {(activeInfo.sample_rate / 1000).toFixed(
+                              activeInfo.sample_rate % 1000 === 0 ? 0 : 1,
+                            )}
+                            kHz
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+                    {activeInfo?.description ? (
+                      <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-[var(--color-faint)]">
+                        {activeInfo.description}
+                      </p>
+                    ) : null}
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {activeInfo?.supports_voice_cloning ? (
+                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                          Clone
+                        </span>
+                      ) : null}
+                      {activeInfo && activeInfo.languages.length > 0 ? (
+                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                          {activeInfo.languages.length} lang
+                          {activeInfo.languages.length === 1 ? "" : "s"}
+                        </span>
+                      ) : null}
+                      {activeInfo?.license ? (
+                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                          {activeInfo.license}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <CaretRight
+                    size={14}
+                    className="mt-0.5 shrink-0 text-[var(--color-faint)] transition-colors group-hover:text-[var(--color-fg)]"
+                  />
+                </div>
+              </button>
+            ) : null}
+          </div>
+        </aside>
+
+        {/* —— Center editor —— */}
+        <section className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+          {mode === "tts" ? (
+            <>
+              <textarea
+                value={text}
+                onChange={(e) => {
+                  setText(e.target.value);
+                }}
+                spellCheck={false}
+                className="min-h-0 flex-1 resize-none bg-transparent p-2 text-[15px] leading-relaxed text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] select-text"
+                style={{ userSelect: "text", WebkitUserSelect: "text" }}
+                placeholder="Type or paste your script…"
+              />
+
+              {error ? (
+                <div className="mb-3 rounded-[12px] border border-[var(--color-danger)]/30 bg-[var(--color-danger)]/10 px-3 py-2 text-[12px] text-[var(--color-danger)] select-text">
+                  {error}
+                </div>
+              ) : null}
+
+              <GenerateDock
+                chars={chars}
+                words={words}
+                estSec={est}
+                busy={busy}
+                genElapsedSec={genElapsedSec}
+                canGenerate={Boolean(voiceId && text.trim() && !switchingTo)}
+                sampleScripts={SAMPLE_SCRIPTS}
+                matchedSample={matchedSample}
+                sampleOpen={sampleOpen}
+                onSampleOpenChange={setSampleOpen}
+                onApplySample={applySample}
+                onGenerate={() => void generate()}
+                meta={meta}
+              />
+            </>
+          ) : mode === "player" ? (
+            <PlayerScreen
+              take={playerTake}
+              hasTakes={takes.length > 0}
+              canPrev={canPrev}
+              canNext={canNext}
+              player={playerRef.current}
+              playback={playerUi}
+              repeatMode={repeatMode}
+              autoplayNext={autoplayNext}
+              onTogglePlay={() => void togglePlay()}
+              onSeek={(t) => playerRef.current.seek(t)}
+              onPrev={() => void skipPlayerTake(-1)}
+              onNext={() => void skipPlayerTake(1)}
+              onCycleRepeat={cycleRepeat}
+              onToggleAutoplay={toggleAutoplay}
+              onVolume={(v) => playerRef.current.setVolume(v)}
+              onToggleMute={() => playerRef.current.toggleMute()}
+              onSave={() => {
+                if (!playerTake) return;
+                void downloadTakeById(playerTake.id);
+              }}
+              onGoGenerate={() => setMode("tts")}
+            />
+          ) : mode === "voices" ? (
+            <VoicesManagerScreen
+              client={client}
+              voices={voices}
+              engines={engines}
+              activeEngine={activeEngine}
+              switchingTo={switchingTo}
+              onRefresh={async () => {
+                await softRefresh();
+              }}
+              onUseVoice={async (id, switchToEngine) => {
+                // Switch first so the voice filter includes this id before we select it.
+                if (switchToEngine && switchToEngine !== activeEngine) {
+                  await switchEngine(switchToEngine);
+                }
+                setVoiceId(id);
+                setMode("tts");
+                pushToast({
+                  title: "Voice selected",
+                  body: switchToEngine
+                    ? "Switched engine and selected voice."
+                    : "Ready in Text to speech.",
+                  tone: "success",
+                });
+              }}
+              onToast={(t) => pushToast(t)}
+            />
+          ) : (
+            <div className="flex flex-1 flex-col items-center justify-center text-[var(--color-faint)]">
+              Speech to text coming soon
+            </div>
+          )}
+        </section>
+
+        {/* —— Right: voices (TTS) or recent (Player) —— */}
+        <div className="flex min-h-0 flex-col gap-3">
+        <aside className="flex min-h-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+          {mode === "player" ? (
+            <RecentTakesPanel
+              takes={takes}
+              selectedId={playerTakeId}
+              playingId={playerUi.playing ? loadedTakeId : null}
+              onPlayTake={(id) => void playTakeFromList(id)}
+              onDownload={(id) => void downloadTakeById(id)}
+              onDelete={requestDeleteTake}
+              onGoGenerate={() => setMode("tts")}
+            />
+          ) : mode === "voices" ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="mb-3 text-[13px] font-medium text-[var(--color-fg)]">
+                Tips
+              </div>
+              <div className="space-y-3 overflow-auto text-[12px] leading-relaxed text-[var(--color-muted)]">
+                <p>
+                  Use <span className="text-[var(--color-fg)]">1–60 seconds</span> of
+                  clean, single-speaker speech. Avoid music, noise, and
+                  overlapping voices.
+                </p>
+                <p>
+                  Built-in <span className="text-[var(--color-fg)]">Library</span>{" "}
+                  samples are protected. Only voices you upload or record can be
+                  deleted.
+                </p>
+                <p>
+                  Works with cloning engines: VibeVoice, Chatterbox, OmniVoice,
+                  and VoxCPM. Kokoro / Qwen use their own built-in speakers.
+                </p>
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => setMode("tts")}
+                >
+                  Back to Text to speech
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
+          <div className="mb-3 text-[13px] font-medium text-[var(--color-fg)]">
+            Voice library
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-1 overflow-auto pr-0.5">
+            {displayedVoices.length === 0 ? (
+              <p className="px-1 text-[12px] text-[var(--color-faint)]">
+                No voices for this engine. Open Engines to install or download.
+              </p>
+            ) : (
+              displayedVoices.map((v) => {
+                const on = v.id === voiceId;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setVoiceId(v.id);
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-3 rounded-[14px] px-2 py-2 text-left transition-colors",
+                      on
+                        ? "bg-[var(--color-surface-2)]"
+                        : "hover:bg-[var(--color-surface-2)]/60",
+                    )}
+                  >
+                    <span
+                      className="voice-avatar"
+                      style={{ backgroundImage: avatarFor(v.id) }}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-medium text-[var(--color-fg)]">
+                        {v.name}
+                      </span>
+                      <span className="block truncate text-[11px] text-[var(--color-faint)]">
+                        {[v.gender, v.language].filter(Boolean).join(" · ") ||
+                          "Voice"}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          <div className="mt-3 max-h-[42%] space-y-3 overflow-y-auto border-t border-[var(--color-border)] px-2.5 py-3">
+            {/* Language — Kokoro filters voices; Chatterbox/Qwen set synth language_id */}
+            {filterByLang && filterLanguages.length > 0 ? (
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
+                  Language
+                </span>
+                <div className="relative">
+                  <select
+                    value={langFilter}
+                    onChange={(e) => setLangFilter(e.target.value)}
+                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none"
+                  >
+                    <option value="all">All languages</option>
+                    {filterLanguages.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label || l.code}
+                      </option>
+                    ))}
+                  </select>
+                  <CaretDown
+                    size={12}
+                    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
+                  />
+                </div>
+              </label>
+            ) : null}
+
+            {synthLang && (activeInfo?.languages.length ?? 0) > 0 ? (
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
+                  Speech language
+                </span>
+                <div className="relative">
+                  <select
+                    value={synthLanguage}
+                    onChange={(e) => setSynthLanguage(e.target.value)}
+                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none"
+                  >
+                    <option value="">Auto</option>
+                    {activeInfo?.languages.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label || l.name || l.code}
+                      </option>
+                    ))}
+                  </select>
+                  <CaretDown
+                    size={12}
+                    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
+                  />
+                </div>
+              </label>
+            ) : null}
+
+            {showCfg ? (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="text-[var(--color-faint)]">
+                    {cfgHints.label}
+                  </span>
+                  <span className="font-mono text-[var(--color-muted)]">
+                    {cfg.toFixed(cfgHints.precision)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  className="slider"
+                  min={cfgHints.min}
+                  max={cfgHints.max}
+                  step={cfgHints.step}
+                  value={cfg}
+                  onChange={(e) => setCfg(Number(e.target.value))}
+                />
+                {cfgHints.hint ? (
+                  <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
+                    {cfgHints.hint}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {isChatterbox ? (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="text-[var(--color-faint)]">Exaggeration</span>
+                  <span className="font-mono text-[var(--color-muted)]">
+                    {exaggeration.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  className="slider"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={exaggeration}
+                  onChange={(e) => setExaggeration(Number(e.target.value))}
+                />
+                <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
+                  Voice expressiveness — higher is more dramatic.
+                </p>
+              </div>
+            ) : null}
+
+            {isKokoro ? (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="text-[var(--color-faint)]">Speed</span>
+                  <span className="font-mono text-[var(--color-muted)]">
+                    {kokoroSpeed.toFixed(2)}×
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  className="slider"
+                  min={0.5}
+                  max={2}
+                  step={0.05}
+                  value={kokoroSpeed}
+                  onChange={(e) => setKokoroSpeed(Number(e.target.value))}
+                />
+              </div>
+            ) : null}
+
+            {isVoxcpm ? (
+              <div>
+                <div className="mb-1.5 text-[11px] text-[var(--color-faint)]">
+                  Quality
+                </div>
+                <div className="flex gap-1">
+                  {(["fast", "balanced", "high"] as const).map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => {
+                        setQuality(q);
+                        try {
+                          localStorage.setItem("vs.voxcpm.quality", q);
+                        } catch {
+                          /* ignore */
+                        }
+                      }}
+                      className={cn(
+                        "flex-1 rounded-full border px-2 py-1.5 text-[11px] font-medium capitalize transition-colors",
+                        quality === q
+                          ? "border-[var(--color-accent)]/50 bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+                          : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+                      )}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
+                  Steps: Fast 5 · Balanced 10 · High 25
+                </p>
+              </div>
+            ) : null}
+
+            {isQwen ? (
+              <div className="space-y-2.5">
+                <div className="text-[11px] font-medium text-[var(--color-muted)]">
+                  Advanced generation
+                </div>
+                {(
+                  [
+                    {
+                      key: "temperature" as const,
+                      label: "Temperature",
+                      min: 0.1,
+                      max: 2,
+                      step: 0.05,
+                    },
+                    {
+                      key: "topP" as const,
+                      label: "Top P",
+                      min: 0,
+                      max: 1,
+                      step: 0.05,
+                    },
+                    {
+                      key: "topK" as const,
+                      label: "Top K",
+                      min: 0,
+                      max: 100,
+                      step: 1,
+                    },
+                    {
+                      key: "repetitionPenalty" as const,
+                      label: "Repetition",
+                      min: 1,
+                      max: 2,
+                      step: 0.05,
+                    },
+                  ] as const
+                ).map((row) => (
+                  <div key={row.key}>
+                    <div className="mb-1 flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--color-faint)]">
+                        {row.label}
+                      </span>
+                      <span className="font-mono text-[var(--color-muted)]">
+                        {qwenParams[row.key].toFixed(
+                          row.key === "topK" ? 0 : 2,
+                        )}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      className="slider"
+                      min={row.min}
+                      max={row.max}
+                      step={row.step}
+                      value={qwenParams[row.key]}
+                      onChange={(e) =>
+                        setQwenParams((p) => ({
+                          ...p,
+                          [row.key]: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {!showCfg &&
+            !isChatterbox &&
+            !isKokoro &&
+            !isVoxcpm &&
+            !isQwen &&
+            !filterByLang &&
+            !synthLang ? (
+              <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">
+                This engine has no extra knobs — pick a voice and generate.
+              </p>
+            ) : null}
+          </div>
+            </>
+          )}
+        </aside>
+
+        {/* {mode === "tts" ? (
+          <SessionTakesBox
+            takes={sessionTakes}
+            playingId={playerUi.playing ? loadedTakeId : null}
+            onPlayTake={(id) => void playTakeFromList(id)}
+          />
+        ) : null} */}
+        </div>
+      </div>
+
+      <GlobalTransportHost open={globalBarOpen && Boolean(nowPlayingTake)}>
+        {nowPlayingTake ? (
+          <AudioTransportBar
+            compact
+            playing={playerUi.playing}
+            currentTime={playerUi.currentTime}
+            duration={
+              playerUi.duration > 0
+                ? playerUi.duration
+                : nowPlayingTake.durationSec
+            }
+            volume={playerUi.volume}
+            muted={playerUi.muted}
+            canPrev={canPrev}
+            canNext={canNext}
+            repeatMode={repeatMode}
+            autoplayNext={autoplayNext}
+            onTogglePlay={() => void togglePlay()}
+            onSeek={(t) => playerRef.current.seek(t)}
+            onPrev={() => void skipPlayerTake(-1)}
+            onNext={() => void skipPlayerTake(1)}
+            onCycleRepeat={cycleRepeat}
+            onToggleAutoplay={toggleAutoplay}
+            onVolume={(v) => playerRef.current.setVolume(v)}
+            onToggleMute={() => playerRef.current.toggleMute()}
+            onSave={() => void downloadTakeById(nowPlayingTake.id)}
+            onClose={() => {
+              playerRef.current.pause();
+              setGlobalBarOpen(false);
+            }}
+          />
+        ) : null}
+      </GlobalTransportHost>
+
+      <ToastHost toasts={toasts} onDismiss={dismissToast} />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete this generation?"
+        body={
+          deleteTarget
+            ? `“${deleteTarget.name}” will be removed from the studio cache. You can generate it again later.`
+            : ""
+        }
+        confirmLabel="Delete"
+        danger
+        busy={deleteBusy}
+        onCancel={() => {
+          if (!deleteBusy) setDeleteTarget(null);
+        }}
+        onConfirm={() => void confirmDeleteTake()}
+      />
+
+      <EngineManager
+        open={managerOpen}
+        engines={engines}
+        activeName={activeEngine}
+        switchingTo={switchingTo}
+        jobsApi={jobsApi}
+        sheet={jobSheet}
+        onOpenSheet={setJobSheet}
+        onCloseSheet={() => setJobSheet(null)}
+        onClose={() => setManagerOpen(false)}
+        onSwitch={switchEngine}
+      />
+    </div>
+  );
+}

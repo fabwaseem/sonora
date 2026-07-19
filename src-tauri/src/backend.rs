@@ -1,0 +1,555 @@
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Default)]
+pub struct BackendState {
+    pub child: Mutex<Option<Child>>,
+    pub port: Mutex<u16>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct SetupEvent {
+    pub r#type: String,
+    pub phase: Option<String>,
+    pub percent: Option<u32>,
+    pub message: Option<String>,
+}
+
+fn strip_extended_path(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+/// Hide console windows when spawning Python helpers on Windows.
+fn configure_command(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = cmd;
+}
+
+#[cfg(not(debug_assertions))]
+fn read_version(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("VERSION"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(not(debug_assertions))]
+fn needs_runtime_stage(bundled: &Path, dest: &Path) -> bool {
+    if !dest.join("backend").is_dir() {
+        return true;
+    }
+    let stamp = dest.join(".bundled-version");
+    let bundled_ver = read_version(bundled).unwrap_or_default();
+    let staged = std::fs::read_to_string(&stamp)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    staged != bundled_ver
+}
+
+#[cfg(not(debug_assertions))]
+fn stage_runtime(bundled: &Path, dest: &Path) -> std::io::Result<()> {
+    copy_dir_selective(bundled, dest)?;
+    let ver = read_version(bundled).unwrap_or_else(|| "unknown".into());
+    std::fs::write(dest.join(".bundled-version"), format!("{ver}\n"))?;
+    Ok(())
+}
+
+#[cfg(not(debug_assertions))]
+fn should_skip_stage_name(name: &str) -> bool {
+    matches!(
+        name,
+        "venv"
+            | "venv-chatterbox"
+            | "venv-omnivoice"
+            | "venv-voxcpm"
+            | "venv-qwen"
+            | "models"
+            | "cache"
+            | "uploads"
+            | ".uv-cache"
+            | "__pycache__"
+            | "python"
+            | ".desktop-ready"
+            | ".desktop-env-ready"
+            | ".last_engine"
+            | ".bundled-version"
+    ) || name.starts_with("venv-")
+}
+
+#[cfg(not(debug_assertions))]
+fn copy_dir_selective(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{} not found", from.display()),
+        ));
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if should_skip_stage_name(&name_str) {
+            continue;
+        }
+        let src = entry.path();
+        let dst = to.join(&name);
+        if src.is_dir() {
+            copy_dir_selective(&src, &dst)?;
+        } else {
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let _ = std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn runtime_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    // Dev: <repo>/runtime. Release: resource_dir/runtime (bundled) → AppData.
+    #[cfg(debug_assertions)]
+    {
+        let _ = app;
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let dev = manifest.join("..").join("runtime");
+        let canonical = std::fs::canonicalize(&dev).map_err(|e| {
+            format!("runtime dir missing at {}: {e}", dev.display())
+        })?;
+        return Ok(strip_extended_path(canonical));
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let resource = app
+            .path()
+            .resource_dir()
+            .map_err(|e| format!("resource dir: {e}"))?;
+        let bundled = resource.join("runtime");
+        if bundled.is_dir() {
+            let data = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("app data: {e}"))?;
+            let dest = data.join("runtime");
+            if needs_runtime_stage(&bundled, &dest) {
+                stage_runtime(&bundled, &dest)
+                    .map_err(|e| format!("failed to stage runtime: {e}"))?;
+            }
+            return Ok(strip_extended_path(dest));
+        }
+        Err(format!("bundled runtime missing at {}", bundled.display()))
+    }
+}
+
+pub fn is_setup_complete(runtime: &Path) -> bool {
+    runtime.join("backend").join(".desktop-ready").is_file()
+        && venv_python(runtime).is_file()
+}
+
+pub fn is_env_ready(runtime: &Path) -> bool {
+    runtime.join("backend").join(".desktop-env-ready").is_file()
+        && venv_python(runtime).is_file()
+}
+
+pub fn venv_python(runtime: &Path) -> PathBuf {
+    if cfg!(windows) {
+        runtime
+            .join("backend")
+            .join("venv")
+            .join("Scripts")
+            .join("python.exe")
+    } else {
+        runtime.join("backend").join("venv").join("bin").join("python")
+    }
+}
+
+pub fn setup_script_path(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
+    {
+        let _ = app;
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("scripts")
+            .join("desktop_setup.py");
+        let canonical = std::fs::canonicalize(&p)
+            .map_err(|e| format!("setup script missing: {e}"))?;
+        return Ok(strip_extended_path(canonical));
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let resource = app
+            .path()
+            .resource_dir()
+            .map_err(|e| format!("resource dir: {e}"))?;
+        let p = resource.join("scripts").join("desktop_setup.py");
+        if p.is_file() {
+            return Ok(strip_extended_path(p));
+        }
+        Err(format!("setup script not found at {}", p.display()))
+    }
+}
+
+#[tauri::command]
+pub fn get_runtime_status(app: AppHandle) -> Result<serde_json::Value, String> {
+    let runtime = runtime_dir(&app)?;
+    let ready = is_setup_complete(&runtime);
+    let env_ready = is_env_ready(&runtime);
+    let port = {
+        let state = app.state::<BackendState>();
+        let value = *state.port.lock().map_err(|e| e.to_string())?;
+        value
+    };
+    Ok(serde_json::json!({
+        "runtime": runtime.to_string_lossy(),
+        "ready": ready,
+        "envReady": env_ready,
+        "port": port,
+        "backendUrl": format!("http://127.0.0.1:{port}"),
+    }))
+}
+
+#[tauri::command]
+pub async fn run_setup(app: AppHandle) -> Result<(), String> {
+    let runtime = runtime_dir(&app)?;
+    let script = setup_script_path(&app)?;
+    let host = app.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = Command::new(sys_python()?);
+        configure_command(&mut cmd);
+        let mut child = cmd
+            .arg("-u")
+            .arg(&script)
+            .arg("--runtime")
+            .arg(&runtime)
+            .env("PYTHONUNBUFFERED", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to start setup: {e}"))?;
+
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stderr = child.stderr.take().ok_or("no stderr")?;
+        use std::io::{BufRead, BufReader};
+        use std::thread;
+
+        let host_err = host.clone();
+        let err_thread = thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().flatten() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let _ = host_err.emit(
+                    "setup://progress",
+                    SetupEvent {
+                        r#type: "log".into(),
+                        phase: None,
+                        percent: None,
+                        message: Some(line),
+                    },
+                );
+            }
+        });
+
+        for line in BufReader::new(stdout).lines().flatten() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                let event = SetupEvent {
+                    r#type: value
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("log")
+                        .to_string(),
+                    phase: value
+                        .get("phase")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    percent: value
+                        .get("percent")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                    message: value
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .or_else(|| {
+                            value
+                                .get("cmd")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        }),
+                };
+                let _ = host.emit("setup://progress", event);
+            } else if !line.trim().is_empty() {
+                let _ = host.emit(
+                    "setup://progress",
+                    SetupEvent {
+                        r#type: "log".into(),
+                        phase: None,
+                        percent: None,
+                        message: Some(line),
+                    },
+                );
+            }
+        }
+
+        let status = child.wait().map_err(|e| format!("setup wait: {e}"))?;
+        let _ = err_thread.join();
+        if !status.success() {
+            let _ = host.emit(
+                "setup://progress",
+                SetupEvent {
+                    r#type: "error".into(),
+                    phase: None,
+                    percent: None,
+                    message: Some(format!("Setup exited with {status}")),
+                },
+            );
+            return Err(format!("setup failed: {status}"));
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
+}
+
+fn sys_python() -> Result<PathBuf, String> {
+    let candidates: &[&str] = if cfg!(windows) {
+        &["python", "python3", "py"]
+    } else {
+        &["python3", "python"]
+    };
+    for name in candidates {
+        if let Ok(path) = which_program(name) {
+            return Ok(path);
+        }
+    }
+    Err(
+        "No Python found on PATH. Install Python 3.12, or re-run setup — \
+         winget can install it automatically."
+            .into(),
+    )
+}
+
+fn which_program(name: &str) -> Result<PathBuf, ()> {
+    let mut cmd = Command::new(if cfg!(windows) { "where" } else { "which" });
+    configure_command(&mut cmd);
+    let output = cmd.arg(name).output().map_err(|_| ())?;
+    if !output.status.success() {
+        return Err(());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        return Err(());
+    }
+    Ok(PathBuf::from(first))
+}
+
+#[tauri::command]
+pub async fn start_backend(app: AppHandle, state: State<'_, BackendState>) -> Result<u16, String> {
+    let runtime = runtime_dir(&app)?;
+    if !is_setup_complete(&runtime) {
+        return Err("Setup is not complete yet".into());
+    }
+    {
+        let guard = state.child.lock().map_err(|e| e.to_string())?;
+        if guard.is_some() {
+            let port = *state.port.lock().map_err(|e| e.to_string())?;
+            return Ok(port);
+        }
+    }
+
+    let port: u16 = 8880;
+    let py = venv_python(&runtime);
+    let mut cmd = Command::new(&py);
+    configure_command(&mut cmd);
+    cmd.current_dir(&runtime)
+        .arg("-m")
+        .arg("backend.cli")
+        .arg("--engine")
+        .arg("kokoro")
+        .arg("--device")
+        .arg("auto")
+        .arg("--port")
+        .arg(port.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let models = runtime.join("backend").join("models");
+    let _ = std::fs::create_dir_all(&models);
+    cmd.env("HF_HOME", &models);
+    cmd.env("HUGGINGFACE_HUB_CACHE", models.join("hub"));
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to start backend ({}): {e}", py.display()))?;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            return Err("Backend did not become ready in time".into());
+        }
+        if let Ok(mut stream) = std::net::TcpStream::connect_timeout(
+            &([127, 0, 0, 1], port).into(),
+            std::time::Duration::from_millis(200),
+        ) {
+            use std::io::{Read, Write};
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(800)));
+            let req = format!(
+                "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
+            if stream.write_all(req.as_bytes()).is_ok() {
+                let mut buf = [0u8; 256];
+                if let Ok(n) = stream.read(&mut buf) {
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    if text.contains("200") || text.contains("\"status\"") {
+                        break;
+                    }
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+
+    *state.port.lock().map_err(|e| e.to_string())? = port;
+    *state.child.lock().map_err(|e| e.to_string())? = Some(child);
+    Ok(port)
+}
+
+#[tauri::command]
+pub fn stop_backend(state: State<'_, BackendState>) -> Result<(), String> {
+    let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+    if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_model(app: AppHandle, engine: String) -> Result<(), String> {
+    let runtime = runtime_dir(&app)?;
+    if !is_setup_complete(&runtime) {
+        return Err("Finish setup before downloading more models".into());
+    }
+    let allowed = [
+        "vibevoice",
+        "kokoro",
+        "whisper",
+        "omnivoice",
+        "voxcpm",
+        "qwen",
+        "chatterbox",
+    ];
+    if !allowed.contains(&engine.as_str()) {
+        return Err(format!("unknown engine '{engine}'"));
+    }
+    let py = venv_python(&runtime);
+    let host = app.clone();
+    let engine_name = engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = Command::new(&py);
+        configure_command(&mut cmd);
+        let mut child = cmd
+            .current_dir(&runtime)
+            .arg("-m")
+            .arg("backend.scripts.download_models")
+            .arg("--models")
+            .arg(&engine_name)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("download spawn failed: {e}"))?;
+        if let Some(stdout) = child.stdout.take() {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(stdout).lines().flatten() {
+                let _ = host.emit(
+                    "setup://progress",
+                    SetupEvent {
+                        r#type: "log".into(),
+                        phase: Some("download".into()),
+                        percent: None,
+                        message: Some(line),
+                    },
+                );
+            }
+        }
+        let status = child.wait().map_err(|e| format!("download wait: {e}"))?;
+        if !status.success() {
+            return Err(format!("download failed: {status}"));
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("join: {e}"))?
+}
+
+#[tauri::command]
+pub fn open_models_folder(app: AppHandle) -> Result<(), String> {
+    let runtime = runtime_dir(&app)?;
+    let models = runtime.join("backend").join("models");
+    let _ = std::fs::create_dir_all(&models);
+    open_path_in_file_manager(&models)
+}
+
+#[tauri::command]
+pub fn open_downloads_folder() -> Result<(), String> {
+    let downloads = downloads_dir()?;
+    let _ = std::fs::create_dir_all(&downloads);
+    open_path_in_file_manager(&downloads)
+}
+
+fn downloads_dir() -> Result<PathBuf, String> {
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        return Ok(PathBuf::from(home).join("Downloads"));
+    }
+    Err("could not resolve Downloads folder".into())
+}
+
+fn open_path_in_file_manager(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("explorer");
+        configure_command(&mut cmd);
+        cmd.arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

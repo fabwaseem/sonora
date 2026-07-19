@@ -1,0 +1,548 @@
+/** HTTP client for the local FastAPI backend (not Tauri commands). */
+
+export interface Voice {
+  id: string;
+  name: string;
+  gender: string | null;
+  language: string | null;
+  source: string;
+  engine: string | null;
+  reference_transcript: string | null;
+  size_bytes?: number | null;
+  duration_sec?: number | null;
+  sample_rate?: number | null;
+}
+
+/** Filesystem clone refs (built-in library + user uploads), not engine catalogs. */
+export function isFileBackedVoice(voice: Voice): boolean {
+  return voice.source === "builtin" || voice.source === "upload";
+}
+
+export function isUserVoice(voice: Voice): boolean {
+  return voice.source === "upload";
+}
+
+export interface EngineLanguage {
+  code: string;
+  label?: string;
+  name?: string;
+}
+
+export interface EngineInfo {
+  name: string;
+  display_name: string;
+  description: string;
+  license?: string;
+  model_url?: string;
+  loaded: boolean;
+  installed: boolean;
+  downloaded: boolean;
+  active: boolean;
+  sample_rate: number | null;
+  max_speakers?: number;
+  default_cfg_scale: number | null;
+  supports_voice_cloning: boolean;
+  supports_voice_modes?: boolean;
+  supports_style_clone?: boolean;
+  supports_style_prompt?: boolean;
+  languages: EngineLanguage[];
+}
+
+/** Voices the active engine can actually synthesize with. */
+export function voiceUsableByEngine(
+  voice: Voice,
+  engineName: string | null,
+  supportsVoiceCloning: boolean,
+): boolean {
+  if (!engineName) return true;
+  if (!supportsVoiceCloning) {
+    // Built-in speaker catalogs (Kokoro, Qwen, …)
+    return voice.engine === engineName;
+  }
+  // Cloning engines consume filesystem / clone-ref voices (tagged vibevoice
+  // or chatterbox in the registry).
+  if (voice.source === "upload" || voice.source === "builtin") {
+    return (
+      !voice.engine ||
+      voice.engine === "vibevoice" ||
+      voice.engine === "chatterbox"
+    );
+  }
+  return voice.engine === "vibevoice" || voice.engine === "chatterbox";
+}
+
+/** Engines that can synthesize with this voice. */
+export function enginesForVoice(
+  voice: Voice,
+  engines: EngineInfo[],
+): EngineInfo[] {
+  return engines.filter((e) =>
+    voiceUsableByEngine(voice, e.name, e.supports_voice_cloning),
+  );
+}
+
+export type EnginePrimaryAction = "switch" | "download" | "install" | "active";
+
+/** Isolated-venv engines that support Install / Uninstall APIs. */
+export const INSTALLABLE = new Set([
+  "chatterbox",
+  "omnivoice",
+  "voxcpm",
+  "qwen",
+]);
+
+/** Engines whose weights are fetched via POST /api/engines/{name}/download. */
+export const DOWNLOADABLE = new Set([
+  "vibevoice",
+  "kokoro",
+  "chatterbox",
+  "omnivoice",
+  "voxcpm",
+  "qwen",
+  "whisper",
+]);
+
+/**
+ * Engines that need a weight download via POST /api/engines/{name}/download
+ * before Switch/load is useful. (Matches backend DOWNLOADABLE minus whisper,
+ * which is ASR-only.)
+ */
+export function engineNeedsWeightDownload(engine: EngineInfo): boolean {
+  return DOWNLOADABLE.has(engine.name) && !engine.downloaded;
+}
+
+export function engineReadyToSwitch(engine: EngineInfo): boolean {
+  return engine.installed && !engineNeedsWeightDownload(engine);
+}
+
+export function enginePrimaryAction(engine: EngineInfo): EnginePrimaryAction {
+  if (engine.active) return "active";
+  if (!engine.installed) return "install";
+  if (engineNeedsWeightDownload(engine)) return "download";
+  return "switch";
+}
+
+/** How weight status should read in the model manager. */
+export type WeightsStatusMode = "required" | "lazy" | "ready";
+
+export function engineWeightsStatusMode(engine: EngineInfo): WeightsStatusMode {
+  if (engine.downloaded) return "ready";
+  if (DOWNLOADABLE.has(engine.name)) return "required";
+  return "lazy";
+}
+
+export const DELETABLE = new Set([
+  "vibevoice",
+  "kokoro",
+  "omnivoice",
+  "voxcpm",
+  "qwen",
+  "whisper",
+  "chatterbox",
+]);
+
+export const MODEL_SIZE_LABEL: Record<string, string> = {
+  vibevoice: "~5.4 GB",
+  kokoro: "~350 MB",
+  omnivoice: "~3.3 GB",
+  voxcpm: "~5 GB",
+  qwen: "~3.5 GB",
+  whisper: "~1.6 GB",
+  chatterbox: "~500 MB weights",
+};
+
+export interface HealthResponse {
+  status: string;
+  version?: string;
+  device?: string;
+  active_engine?: string | null;
+  sampling_rate?: number;
+}
+
+export interface SynthResult {
+  audioData: ArrayBuffer;
+  sampleRate: number;
+  durationSec: number;
+  inferenceMs: number;
+  cacheHit: boolean;
+  cacheHash: string | null;
+}
+
+export interface CacheEntryInfo {
+  hash: string;
+  sample_rate: number;
+  duration_sec: number;
+  inference_ms: number;
+  size_bytes: number;
+  created_at: number;
+  text: string | null;
+  voice: string | null;
+  name: string;
+}
+
+export interface CacheListResponse {
+  enabled: boolean;
+  directory: string;
+  entry_count: number;
+  max_entries: number;
+  entries: CacheEntryInfo[];
+}
+
+export interface InstallStatus {
+  state: "not_installed" | "installing" | "installed" | "error";
+  log: string[];
+  returncode: number | null;
+}
+
+export interface DownloadStatus {
+  engine: string | null;
+  state: "idle" | "downloading" | "done" | "error";
+  percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  speed_bps: number | null;
+  eta_sec: number | null;
+  current_file: string | null;
+  log: string[];
+  error: string | null;
+  returncode: number | null;
+}
+
+export interface DeleteWeightsStatus {
+  engine: string | null;
+  state: "idle" | "deleting" | "deleted" | "error";
+  log: string[];
+  error: string | null;
+}
+
+export interface UninstallStatus {
+  state: "idle" | "uninstalling" | "uninstalled" | "error";
+  log: string[];
+  error: string | null;
+}
+
+export class BackendError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "BackendError";
+  }
+}
+
+async function jsonOrThrow<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = (await res.json()) as {
+        detail?: string | Array<{ msg?: string }>;
+      };
+      if (typeof body.detail === "string") detail = body.detail;
+      else if (Array.isArray(body.detail)) {
+        detail =
+          body.detail.map((d) => d.msg).filter(Boolean).join("; ") || detail;
+      }
+    } catch {
+      /* keep statusText */
+    }
+    throw new BackendError(detail, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+function eng(api: string, name: string, suffix = "") {
+  return `${api}/engines/${encodeURIComponent(name)}${suffix}`;
+}
+
+export function createBackend(baseUrl: string) {
+  const isTauri =
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
+  const isViteDev =
+    typeof window !== "undefined" && window.location.port === "1420";
+  // Dev Vite uses the /api proxy; packaged Tauri (and any non-dev host)
+  // talks to the local FastAPI absolute URL.
+  const root = baseUrl.replace(/\/$/, "");
+  const api = isViteDev && !isTauri ? "/api" : `${root}/api`;
+
+  return {
+    baseUrl: root,
+
+    health: async () =>
+      jsonOrThrow<HealthResponse>(await fetch(`${api}/health`)),
+
+    listVoices: async (): Promise<Voice[]> => {
+      const data = await jsonOrThrow<{ voices: Voice[] }>(
+        await fetch(`${api}/voices`),
+      );
+      return data.voices ?? [];
+    },
+
+    uploadVoice: async (
+      file: Blob,
+      meta: {
+        name?: string;
+        gender?: string;
+        language?: string;
+        filename?: string;
+      } = {},
+    ): Promise<{
+      id: string;
+      name: string;
+      size_bytes: number;
+      duration_sec: number;
+      sample_rate: number;
+    }> => {
+      const form = new FormData();
+      form.append(
+        "file",
+        file,
+        meta.filename ?? (file instanceof File ? file.name : "recording.wav"),
+      );
+      if (meta.name?.trim()) form.append("name", meta.name.trim());
+      if (meta.gender) form.append("gender", meta.gender);
+      if (meta.language?.trim()) form.append("language", meta.language.trim());
+      return jsonOrThrow(
+        await fetch(`${api}/voices/upload`, { method: "POST", body: form }),
+      );
+    },
+
+    deleteVoice: async (voiceId: string): Promise<void> => {
+      const res = await fetch(
+        `${api}/voices/${encodeURIComponent(voiceId)}`,
+        { method: "DELETE" },
+      );
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const body = (await res.json()) as { detail?: string };
+          if (body.detail) detail = body.detail;
+        } catch {
+          /* keep */
+        }
+        throw new BackendError(detail, res.status);
+      }
+    },
+
+    updateVoiceMeta: async (
+      voiceId: string,
+      meta: {
+        name?: string | null;
+        gender?: string | null;
+        language?: string | null;
+        reference_transcript?: string | null;
+      },
+    ): Promise<Voice> =>
+      jsonOrThrow<Voice>(
+        await fetch(`${api}/voices/${encodeURIComponent(voiceId)}/meta`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(meta),
+        }),
+      ),
+
+    fetchVoiceAudio: async (
+      voiceId: string,
+    ): Promise<{ data: ArrayBuffer; filename: string }> => {
+      const res = await fetch(
+        `${api}/voices/${encodeURIComponent(voiceId)}/audio`,
+      );
+      if (!res.ok) {
+        throw new BackendError(
+          res.statusText || "Failed to load voice audio",
+          res.status,
+        );
+      }
+      const cd = res.headers.get("Content-Disposition") ?? "";
+      const match = /filename="?([^";]+)"?/i.exec(cd);
+      const filename = match?.[1] ?? `${voiceId}.wav`;
+      return { data: await res.arrayBuffer(), filename };
+    },
+
+    exportVoicesZip: async (): Promise<ArrayBuffer> => {
+      const res = await fetch(`${api}/voices/export`);
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const body = (await res.json()) as { detail?: string };
+          if (body.detail) detail = body.detail;
+        } catch {
+          /* keep */
+        }
+        throw new BackendError(detail, res.status);
+      }
+      return res.arrayBuffer();
+    },
+
+    listEngines: async (): Promise<{
+      engines: EngineInfo[];
+      active: string | null;
+    }> => {
+      const data = await jsonOrThrow<{
+        engines: EngineInfo[];
+        active: string | null;
+      }>(await fetch(`${api}/engines`));
+      return {
+        engines: data.engines ?? [],
+        active: data.active ?? null,
+      };
+    },
+
+    activateEngine: async (name: string) =>
+      jsonOrThrow<EngineInfo>(
+        await fetch(`${api}/engines/activate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        }),
+      ),
+
+    loadEngine: async (name: string) =>
+      jsonOrThrow<EngineInfo>(
+        await fetch(eng(api, name, "/load"), { method: "POST" }),
+      ),
+
+    startInstall: async (name: string) =>
+      jsonOrThrow<InstallStatus>(
+        await fetch(eng(api, name, "/install"), { method: "POST" }),
+      ),
+
+    getInstallStatus: async (name: string) =>
+      jsonOrThrow<InstallStatus>(await fetch(eng(api, name, "/install"))),
+
+    startDownload: async (name: string) =>
+      jsonOrThrow<DownloadStatus>(
+        await fetch(eng(api, name, "/download"), { method: "POST" }),
+      ),
+
+    getDownloadStatus: async (name: string) =>
+      jsonOrThrow<DownloadStatus>(await fetch(eng(api, name, "/download"))),
+
+    startDeleteWeights: async (name: string) =>
+      jsonOrThrow<DeleteWeightsStatus>(
+        await fetch(eng(api, name, "/delete-weights"), { method: "POST" }),
+      ),
+
+    getDeleteWeightsStatus: async (name: string) =>
+      jsonOrThrow<DeleteWeightsStatus>(
+        await fetch(eng(api, name, "/delete-weights")),
+      ),
+
+    startUninstall: async (name: string) =>
+      jsonOrThrow<UninstallStatus>(
+        await fetch(eng(api, name, "/uninstall"), { method: "POST" }),
+      ),
+
+    getUninstallStatus: async (name: string) =>
+      jsonOrThrow<UninstallStatus>(await fetch(eng(api, name, "/uninstall"))),
+
+    synthesize: async (
+      text: string,
+      speakers: { name: string; voice: string }[],
+      options?: {
+        cfgScale?: number;
+        cfgWeight?: number;
+        exaggeration?: number;
+        languageId?: string;
+        inferenceSteps?: number;
+        speed?: number;
+        temperature?: number;
+        topP?: number;
+        topK?: number;
+        repetitionPenalty?: number;
+        seed?: number | null;
+      },
+    ): Promise<SynthResult> => {
+      const o = options ?? {};
+      const res = await fetch(`${api}/synthesize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          speakers,
+          ...(o.cfgScale !== undefined ? { cfg_scale: o.cfgScale } : {}),
+          ...(o.cfgWeight !== undefined ? { cfg_weight: o.cfgWeight } : {}),
+          ...(o.exaggeration !== undefined
+            ? { exaggeration: o.exaggeration }
+            : {}),
+          ...(o.languageId ? { language_id: o.languageId } : {}),
+          ...(o.inferenceSteps !== undefined
+            ? { inference_steps: o.inferenceSteps }
+            : {}),
+          ...(o.speed !== undefined ? { speed: o.speed } : {}),
+          ...(o.temperature !== undefined ? { temperature: o.temperature } : {}),
+          ...(o.topP !== undefined ? { top_p: o.topP } : {}),
+          ...(o.topK !== undefined ? { top_k: o.topK } : {}),
+          ...(o.repetitionPenalty !== undefined
+            ? { repetition_penalty: o.repetitionPenalty }
+            : {}),
+          ...(o.seed != null ? { seed: o.seed } : {}),
+        }),
+      });
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const body = (await res.json()) as { detail?: string };
+          if (body.detail) detail = body.detail;
+        } catch {
+          /* keep */
+        }
+        throw new BackendError(detail, res.status);
+      }
+
+      const audioData = await res.arrayBuffer();
+      const rawRate = Number(res.headers.get("X-Sample-Rate") ?? "24000");
+      const sampleRate =
+        Number.isFinite(rawRate) && rawRate >= 3000 ? rawRate : 24000;
+      return {
+        audioData,
+        sampleRate,
+        durationSec: Number(res.headers.get("X-Audio-Duration-Sec") ?? "0"),
+        inferenceMs: Number(res.headers.get("X-Inference-Ms") ?? "0"),
+        cacheHit: res.headers.get("X-Cache") === "hit",
+        cacheHash: res.headers.get("X-Cache-Hash"),
+      };
+    },
+
+    listCache: async () =>
+      jsonOrThrow<CacheListResponse>(await fetch(`${api}/cache`)),
+
+    fetchCacheAudio: async (hash: string): Promise<ArrayBuffer> => {
+      const res = await fetch(
+        `${api}/cache/${encodeURIComponent(hash)}/audio`,
+      );
+      if (!res.ok) {
+        throw new BackendError(res.statusText || "Failed to load audio", res.status);
+      }
+      return res.arrayBuffer();
+    },
+
+    deleteCacheEntry: async (hash: string) =>
+      jsonOrThrow<{ deleted: string }>(
+        await fetch(`${api}/cache/${encodeURIComponent(hash)}`, {
+          method: "DELETE",
+        }),
+      ),
+  };
+}
+
+export type BackendClient = ReturnType<typeof createBackend>;
+
+export function formatBytes(b: number): string {
+  if (b >= 1e9) return `${(b / 1e9).toFixed(2)} GB`;
+  if (b >= 1e6) return `${(b / 1e6).toFixed(0)} MB`;
+  if (b >= 1e3) return `${(b / 1e3).toFixed(0)} KB`;
+  return `${b} B`;
+}
+
+export function formatSpeed(bps: number | null): string {
+  return bps && bps > 0 ? `${(bps / 1e6).toFixed(1)} MB/s` : "—";
+}
+
+export function formatEta(s: number | null): string {
+  if (s == null || !Number.isFinite(s)) return "—";
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}

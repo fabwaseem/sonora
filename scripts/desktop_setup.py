@@ -1,0 +1,926 @@
+#!/usr/bin/env python3
+"""First-run installer for Voice Studio Desktop.
+
+Bootstrap (host) Python is only used to run this script and fetch ``uv``.
+The app venv is always built with a **uv-managed** CPython 3.12 so installs
+are not tied to whatever the user happens to have on PATH.
+
+Emits one NDJSON object per line on stdout for the Tauri UI.
+
+Usage:
+  python scripts/desktop_setup.py --runtime <dir> [--skip-model] [--deps-only]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# Pin so every machine gets the same interpreter (matches VoxCPM 3.10-3.12).
+PINNED_PYTHON = "3.12"
+
+
+def _configure_stdio() -> None:
+    """Windows consoles default to cp1252 - force UTF-8 so progress JSON never crashes."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
+def emit(**payload: object) -> None:
+    # ensure_ascii=True so even a cp1252 pipe can't blow up on arrows/emoji.
+    line = json.dumps(payload, ensure_ascii=True)
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        sys.stdout.buffer.write((line + "\n").encode("utf-8", errors="replace"))
+        sys.stdout.buffer.flush()
+
+
+def normal_path(path: Path) -> Path:
+    """Drop Windows ``\\\\?\\`` extended prefixes (break ``venv`` / many tools)."""
+    raw = str(path)
+    if raw.startswith("\\\\?\\UNC\\"):
+        raw = "\\" + raw[7:]
+    elif raw.startswith("\\\\?\\"):
+        raw = raw[4:]
+    return Path(raw)
+
+
+def run(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    capture: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    emit(type="cmd", cmd=" ".join(cmd))
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        text=True,
+        capture_output=capture,
+    )
+
+
+def run_streaming(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    phase: str = "deps",
+    percent_start: int = 20,
+    percent_end: int = 45,
+    heartbeat_s: float = 8.0,
+) -> tuple[int, list[str]]:
+    """Run a long command, forwarding uv/pip progress (including ``\\r`` updates).
+
+    Returns ``(exit_code, recent_log_lines)`` so callers can surface the real
+    failure reason (Windows often only shows the first line of a uv error).
+    """
+    import re
+    import threading
+    import time
+
+    emit(type="cmd", cmd=" ".join(cmd))
+    merged_env = dict(env or os.environ)
+    merged_env.setdefault("PYTHONUNBUFFERED", "1")
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            env=merged_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+    except OSError as exc:
+        emit(type="error", message=str(exc))
+        return 1, [str(exc)]
+
+    assert proc.stdout is not None
+    last_emit = 0.0
+    started = time.monotonic()
+    buf = b""
+    pct_re = re.compile(r"(\d{1,3})%")
+    stop_hb = threading.Event()
+    recent: list[str] = []
+
+    def note(text: str) -> None:
+        recent.append(text)
+        if len(recent) > 40:
+            del recent[:-40]
+
+    def heartbeat() -> None:
+        while not stop_hb.wait(heartbeat_s):
+            elapsed = int(time.monotonic() - started)
+            mins, secs = divmod(elapsed, 60)
+            emit(
+                type="progress",
+                phase=phase,
+                percent=percent_start,
+                message=(
+                    f"Still working on {phase}... "
+                    f"{mins}m {secs:02d}s elapsed (large downloads can take a while)"
+                ),
+            )
+
+    hb = threading.Thread(target=heartbeat, daemon=True)
+    hb.start()
+
+    try:
+        while True:
+            chunk = proc.stdout.read(256)
+            if not chunk:
+                break
+            buf += chunk
+            while True:
+                idx_n = buf.find(b"\n")
+                idx_r = buf.find(b"\r")
+                candidates = [i for i in (idx_n, idx_r) if i >= 0]
+                if not candidates:
+                    break
+                idx = min(candidates)
+                raw = buf[:idx]
+                buf = buf[idx + 1 :]
+                if idx_r == idx and buf.startswith(b"\n"):
+                    buf = buf[1:]
+                text = raw.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).strip()
+                if not text:
+                    continue
+                now = time.monotonic()
+                important = (
+                    text.lower().startswith("downloaded")
+                    or "error" in text.lower()
+                    or "failed" in text.lower()
+                    or "warning" in text.lower()
+                )
+                if not important and (now - last_emit) < 0.6:
+                    continue
+                last_emit = now
+                note(text[:400])
+                m = pct_re.search(text)
+                if m:
+                    frac = min(100, max(0, int(m.group(1)))) / 100.0
+                    pct = int(percent_start + (percent_end - percent_start) * frac)
+                    emit(type="progress", phase=phase, percent=pct, message=text[:400])
+                else:
+                    emit(type="log", message=text[:400])
+                    emit(
+                        type="progress",
+                        phase=phase,
+                        percent=percent_start,
+                        message=text[:400],
+                    )
+        if buf.strip():
+            text = buf.decode("utf-8", errors="replace").strip()
+            text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).strip()
+            if text:
+                note(text[:400])
+                emit(type="log", message=text[:400])
+    finally:
+        stop_hb.set()
+        hb.join(timeout=1.0)
+
+    return int(proc.wait()), recent
+
+
+def torch_already_usable(py: Path, want_cuda_tag: str | None) -> bool:
+    """Skip a multi-GB reinstall when the venv already has a matching torch."""
+    code = (
+        "import torch; "
+        "print(torch.__version__); "
+        "print(getattr(torch.version, 'cuda', None) or ''); "
+        "print(torch.cuda.is_available())"
+    )
+    try:
+        out = subprocess.run(
+            [str(py), "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if out.returncode != 0:
+        return False
+    lines = [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
+    if not lines:
+        return False
+    version = lines[0]
+    if want_cuda_tag:
+        # e.g. want cu128 -> version should contain +cu128
+        if f"+{want_cuda_tag}" not in version and want_cuda_tag not in version:
+            return False
+    emit(type="info", message=f"Existing torch looks good: {version}")
+    return True
+
+
+def which(name: str) -> str | None:
+    return shutil.which(name) or shutil.which(f"{name}.exe") or shutil.which(f"{name}.cmd")
+
+
+def venv_dir(runtime: Path) -> Path:
+    return runtime / "backend" / "venv"
+
+
+def venv_python(runtime: Path) -> Path:
+    if os.name == "nt":
+        return venv_dir(runtime) / "Scripts" / "python.exe"
+    return venv_dir(runtime) / "bin" / "python"
+
+
+def tools_dir(runtime: Path) -> Path:
+    return runtime / "tools" / "bin"
+
+
+def uv_bin(runtime: Path) -> Path:
+    name = "uv.exe" if os.name == "nt" else "uv"
+    local = tools_dir(runtime) / name
+    if local.is_file():
+        return local
+    found = which("uv")
+    return Path(found) if found else local
+
+
+# ---------------------------------------------------------------------------
+# Host Python (bootstrap only) - winget if missing
+# ---------------------------------------------------------------------------
+
+
+def find_host_python() -> str | None:
+    """Any usable interpreter to run this bootstrap / install uv."""
+    if getattr(sys, "executable", None) and Path(sys.executable).is_file():
+        return sys.executable
+    for candidate in ("python", "python3"):
+        hit = which(candidate)
+        if hit:
+            return hit
+    py = which("py")
+    if py:
+        try:
+            out = subprocess.run(
+                [py, "-3.12", "-c", "import sys; print(sys.executable)"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                return out.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def ensure_host_python() -> str:
+    existing = find_host_python()
+    if existing:
+        emit(
+            type="progress",
+            phase="hostpy",
+            percent=4,
+            message=f"Host Python found: {existing}",
+        )
+        return existing
+
+    emit(
+        type="progress",
+        phase="hostpy",
+        percent=2,
+        message="No Python on PATH - installing Python 3.12 via winget...",
+    )
+    winget = which("winget")
+    if not winget:
+        emit(
+            type="error",
+            message=(
+                "Python is not installed and winget was not found. "
+                "Install Python 3.12 from https://www.python.org/downloads/ "
+                "and re-run setup."
+            ),
+        )
+        sys.exit(1)
+
+    cmd = [
+        winget,
+        "install",
+        "-e",
+        "--id",
+        "Python.Python.3.12",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--disable-interactivity",
+    ]
+    if run(cmd).returncode != 0:
+        emit(type="error", message="winget failed to install Python 3.12")
+        sys.exit(1)
+
+    # winget often updates PATH only for new shells - probe common locations.
+    candidates = [
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Programs"
+        / "Python"
+        / "Python312"
+        / "python.exe",
+        Path(r"C:\Program Files\Python312\python.exe"),
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "Programs"
+        / "Python"
+        / "Python3.12"
+        / "python.exe",
+    ]
+    for c in candidates:
+        if c.is_file():
+            emit(
+                type="progress",
+                phase="hostpy",
+                percent=4,
+                message=f"Host Python installed: {c}",
+            )
+            return str(c)
+
+    again = find_host_python()
+    if again:
+        return again
+
+    emit(
+        type="error",
+        message=(
+            "Python 3.12 was installed but is not on PATH yet. "
+            "Close and reopen Voice Studio, then retry setup."
+        ),
+    )
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# uv + managed CPython 3.12 + venv
+# ---------------------------------------------------------------------------
+
+
+_UV_MODULE_TARGET: Path | None = None
+
+
+def ensure_uv(runtime: Path, host_python: str) -> Path:
+    global _UV_MODULE_TARGET
+    existing = uv_bin(runtime)
+    if existing.is_file() and str(existing) != "__python_module_uv__":
+        emit(type="progress", phase="uv", percent=8, message=f"uv ready: {existing}")
+        return existing
+    found = which("uv")
+    if found:
+        emit(type="progress", phase="uv", percent=8, message=f"uv on PATH: {found}")
+        return Path(found)
+
+    dest = tools_dir(runtime)
+    dest.mkdir(parents=True, exist_ok=True)
+    emit(type="progress", phase="uv", percent=6, message="Installing uv into app tools...")
+
+    # Prefer the official standalone installer (no global mutation).
+    if os.name == "nt":
+        ps = which("powershell") or which("pwsh")
+        if ps:
+            env = os.environ.copy()
+            env["UV_INSTALL_DIR"] = str(dest)
+            env["UV_NO_MODIFY_PATH"] = "1"
+            proc = run(
+                [
+                    ps,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    "irm https://astral.sh/uv/install.ps1 | iex",
+                ],
+                env=env,
+            )
+            pinned = dest / "uv.exe"
+            if proc.returncode == 0 and pinned.is_file():
+                emit(type="progress", phase="uv", percent=8, message=f"uv installed: {pinned}")
+                return pinned
+
+    # Fallback: pip-install uv for `python -m uv`.
+    emit(type="info", message="Standalone uv install failed - trying pip...")
+    pip_target = runtime / "tools" / "py-uv"
+    pip_target.mkdir(parents=True, exist_ok=True)
+    proc = run(
+        [
+            host_python,
+            "-m",
+            "pip",
+            "install",
+            "--upgrade",
+            "uv",
+            "--target",
+            str(pip_target),
+        ]
+    )
+    if proc.returncode == 0:
+        check = subprocess.run(
+            [host_python, "-c", "import uv; print('ok')"],
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(pip_target)
+                + os.pathsep
+                + os.environ.get("PYTHONPATH", ""),
+            },
+        )
+        if check.returncode == 0:
+            _UV_MODULE_TARGET = pip_target
+            emit(type="progress", phase="uv", percent=8, message="uv available via python -m uv")
+            return Path("__python_module_uv__")
+
+    emit(type="error", message="Could not install uv")
+    sys.exit(1)
+
+
+def uv_cmd(uv: Path, host_python: str, *args: str) -> list[str]:
+    if str(uv) == "__python_module_uv__":
+        return [host_python, "-m", "uv", *args]
+    return [str(uv), *args]
+
+
+def uv_env(runtime: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    # Keep cache outside backend/ so Tauri resource globs never walk it.
+    cache = runtime.parent / ".uv-cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    env["UV_CACHE_DIR"] = str(cache)
+    env["UV_PYTHON_INSTALL_DIR"] = str(runtime / "tools" / "python")
+    # Windows + multi-volume (or AV locks) make hardlinks flaky ("Failed to
+    # install: propcache-....whl"). Copy mode is slower but reliable.
+    env["UV_LINK_MODE"] = "copy"
+    if _UV_MODULE_TARGET is not None:
+        env["PYTHONPATH"] = (
+            str(_UV_MODULE_TARGET) + os.pathsep + env.get("PYTHONPATH", "")
+        )
+    return env
+
+
+def ensure_managed_python(uv: Path, host_python: str, runtime: Path) -> None:
+    emit(
+        type="progress",
+        phase="python",
+        percent=10,
+        message=f"Ensuring managed CPython {PINNED_PYTHON} via uv...",
+    )
+    env = uv_env(runtime)
+    proc = run(
+        uv_cmd(uv, host_python, "python", "install", PINNED_PYTHON),
+        env=env,
+    )
+    if proc.returncode != 0:
+        emit(type="error", message=f"uv python install {PINNED_PYTHON} failed")
+        sys.exit(1)
+    emit(
+        type="progress",
+        phase="python",
+        percent=14,
+        message=f"Managed Python {PINNED_PYTHON} ready",
+    )
+
+
+def ensure_venv(uv: Path, host_python: str, runtime: Path) -> Path:
+    py = venv_python(runtime)
+    vd = venv_dir(runtime)
+    if py.is_file():
+        emit(type="progress", phase="venv", percent=18, message="App virtual environment ready")
+        return py
+
+    # Wipe a broken half-created venv from a previous failed run.
+    if vd.exists() and not py.is_file():
+        emit(type="info", message="Removing incomplete venv from a previous attempt...")
+        shutil.rmtree(vd, ignore_errors=True)
+
+    emit(
+        type="progress",
+        phase="venv",
+        percent=15,
+        message=f"Creating app venv with Python {PINNED_PYTHON}...",
+    )
+    env = uv_env(runtime)
+    proc = run(
+        uv_cmd(
+            uv,
+            host_python,
+            "venv",
+            "--python",
+            PINNED_PYTHON,
+            str(vd),
+        ),
+        env=env,
+    )
+    if proc.returncode != 0 or not py.is_file():
+        emit(type="error", message="Failed to create app virtual environment with uv")
+        sys.exit(1)
+    emit(type="progress", phase="venv", percent=18, message="App virtual environment created")
+    return py
+
+
+# ---------------------------------------------------------------------------
+# Dependencies
+# ---------------------------------------------------------------------------
+
+
+def detect_cuda_index(runtime: Path) -> str | None:
+    root = str(runtime)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from tools import envdetect  # type: ignore
+    except Exception as exc:  # noqa: BLE001
+        emit(type="info", message=f"GPU detect unavailable ({exc}) - CPU torch")
+        return None
+    tag = envdetect.detect_cuda_tag()
+    emit(type="info", message=f"GPU detection -> {tag or 'cpu'}")
+    return envdetect.torch_index_url(tag) if tag else None
+
+
+def install_torch(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
+    emit(
+        type="progress",
+        phase="torch",
+        percent=20,
+        message="Installing PyTorch (CUDA wheel can be ~2-3 GB - please wait)...",
+    )
+    index = detect_cuda_index(runtime)
+    tag = None
+    if index and "/cu" in index:
+        tag = index.rstrip("/").rsplit("/", 1)[-1]  # cu128
+    if torch_already_usable(py, tag):
+        emit(type="progress", phase="torch", percent=48, message="PyTorch already installed - skipping")
+        return
+
+    env = uv_env(runtime)
+    extra = ["--python", str(py), "torch", "torchaudio"]
+    if index:
+        extra += ["--index-url", index]
+        emit(type="info", message=f"Using torch index {index}")
+    code, recent = run_streaming(
+        uv_cmd(uv, host_python, "pip", "install", *extra),
+        env=env,
+        phase="torch",
+        percent_start=22,
+        percent_end=48,
+        heartbeat_s=10.0,
+    )
+    if code != 0:
+        for line in recent[-8:]:
+            emit(type="log", message=line)
+        emit(type="error", message="Failed to install PyTorch")
+        sys.exit(1)
+    emit(type="progress", phase="torch", percent=48, message="PyTorch installed")
+
+
+def install_backend_deps(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
+    emit(type="progress", phase="deps", percent=52, message="Installing backend dependencies...")
+    req = runtime / "backend" / "requirements.txt"
+    env = uv_env(runtime)
+    base_cmd = uv_cmd(
+        uv,
+        host_python,
+        "pip",
+        "install",
+        "--python",
+        str(py),
+        "--link-mode",
+        "copy",
+        "-r",
+        str(req),
+    )
+
+    code, recent = run_streaming(
+        base_cmd,
+        env=env,
+        cwd=runtime,
+        phase="deps",
+        percent_start=52,
+        percent_end=68,
+        heartbeat_s=12.0,
+    )
+    if code != 0:
+        emit(
+            type="info",
+            message="Backend deps hit a Windows install flake - cleaning cache and retrying...",
+        )
+        for line in recent[-12:]:
+            emit(type="log", message=line)
+        # Corrupted/partial wheels from interrupted downloads cause
+        # "Metadata field Name not found" / random Failed to install: *.whl
+        cache_dir = runtime.parent / ".uv-cache"
+        emit(type="info", message=f"Cleaning uv cache at {cache_dir}...")
+        run(uv_cmd(uv, host_python, "cache", "clean"), env=env)
+        code, recent = run_streaming(
+            base_cmd,
+            env=env,
+            cwd=runtime,
+            phase="deps",
+            percent_start=60,
+            percent_end=70,
+            heartbeat_s=12.0,
+        )
+    if code != 0:
+        for line in recent[-15:]:
+            emit(type="log", message=line)
+        detail = next(
+            (ln for ln in reversed(recent) if "fail" in ln.lower() or "error" in ln.lower()),
+            "unknown error",
+        )
+        emit(type="error", message=f"Failed to install backend requirements: {detail}")
+        sys.exit(1)
+    emit(type="progress", phase="deps", percent=70, message="Backend dependencies installed")
+    repair_corrupted_packages(uv, host_python, runtime, py)
+    install_kokoro_runtime_deps(uv, host_python, runtime, py)
+
+
+def _site_packages(py: Path) -> Path:
+    if sys.platform == "win32":
+        return py.parent.parent / "Lib" / "site-packages"
+    # unix: venv/lib/pythonX.Y/site-packages
+    lib = py.parent.parent / "lib"
+    if lib.is_dir():
+        for child in lib.iterdir():
+            if child.name.startswith("python"):
+                sp = child / "site-packages"
+                if sp.is_dir():
+                    return sp
+    return lib / "site-packages"
+
+
+def repair_corrupted_packages(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
+    """Reinstall packages whose .py files were zeroed (Windows copy/AV flake)."""
+    emit(type="progress", phase="deps", percent=71, message="Checking package integrity...")
+    site = _site_packages(py)
+    if not site.is_dir():
+        return
+    bad: dict[str, int] = {}
+    for path in site.rglob("*.py"):
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if not data:
+            continue
+        if data.count(0) > max(32, len(data) // 4):
+            pkg = path.relative_to(site).parts[0]
+            # dist-info / egg dirs aren't packages
+            if pkg.endswith((".dist-info", ".egg-info")):
+                continue
+            bad[pkg] = bad.get(pkg, 0) + 1
+    if not bad:
+        emit(type="progress", phase="deps", percent=72, message="Package integrity OK")
+        return
+    # Map import folder → pip name when they differ
+    rename = {"en_core_web_sm": "en-core-web-sm", "PIL": "Pillow", "yaml": "PyYAML"}
+    env = uv_env(runtime)
+    for pkg, count in sorted(bad.items()):
+        pip_name = rename.get(pkg, pkg)
+        emit(
+            type="info",
+            message=f"Repairing corrupted package {pip_name} ({count} null-byte files)...",
+        )
+        # Wipe the broken tree so we never import stubs mid-reinstall.
+        target = site / pkg
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        for leftover in site.glob(f"{pkg}-*.dist-info"):
+            shutil.rmtree(leftover, ignore_errors=True)
+        code, recent = run_streaming(
+            uv_cmd(
+                uv,
+                host_python,
+                "pip",
+                "install",
+                "--python",
+                str(py),
+                "--link-mode",
+                "copy",
+                "--reinstall-package",
+                pip_name,
+                "--no-cache",
+                pip_name,
+            ),
+            env=env,
+            cwd=runtime,
+            phase="deps",
+            percent_start=72,
+            percent_end=74,
+            heartbeat_s=10.0,
+        )
+        if code != 0:
+            for line in recent[-8:]:
+                emit(type="log", message=line)
+            emit(type="error", message=f"Failed to repair package {pip_name}")
+            sys.exit(1)
+    emit(type="progress", phase="deps", percent=74, message="Corrupted packages repaired")
+
+
+# spaCy English model required by misaki (Kokoro G2P). Do NOT use
+# `spacy.cli.download` — on Windows it shells out to `uv` and SystemExit(2)
+# when no project venv is detected ("No virtual environment found").
+SPACY_EN_WHEEL = (
+    "https://github.com/explosion/spacy-models/releases/download/"
+    "en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"
+)
+
+
+def install_kokoro_runtime_deps(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
+    """Ensure Kokoro can actually run (spaCy EN model + import check)."""
+    emit(
+        type="progress",
+        phase="kokoro",
+        percent=76,
+        message="Installing Kokoro spaCy English model (~12 MB)...",
+    )
+    env = uv_env(runtime)
+    # Skip if already importable.
+    probe = subprocess.run(
+        [str(py), "-c", "import spacy; spacy.load('en_core_web_sm')"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if probe.returncode != 0:
+        code, recent = run_streaming(
+            uv_cmd(
+                uv,
+                host_python,
+                "pip",
+                "install",
+                "--python",
+                str(py),
+                "--link-mode",
+                "copy",
+                "--no-cache",
+                SPACY_EN_WHEEL,
+            ),
+            env=env,
+            cwd=runtime,
+            phase="kokoro",
+            percent_start=76,
+            percent_end=80,
+            heartbeat_s=10.0,
+        )
+        if code != 0:
+            for line in recent[-10:]:
+                emit(type="log", message=line)
+            emit(type="error", message="Failed to install spaCy en_core_web_sm for Kokoro")
+            sys.exit(1)
+    else:
+        emit(type="progress", phase="kokoro", percent=79, message="spaCy English model already present")
+
+    emit(type="progress", phase="kokoro", percent=81, message="Verifying Kokoro import...")
+    check = subprocess.run(
+        [
+            str(py),
+            "-c",
+            "from kokoro import KPipeline; import spacy; spacy.load('en_core_web_sm'); print('ok')",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if check.returncode != 0:
+        detail = (check.stderr or check.stdout or "unknown").strip()[-400:]
+        emit(type="error", message=f"Kokoro import check failed: {detail}")
+        sys.exit(1)
+    emit(type="progress", phase="kokoro", percent=82, message="Kokoro runtime ready")
+
+
+def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
+    if skip:
+        emit(type="progress", phase="model", percent=95, message="Skipping model download")
+        return
+    emit(
+        type="progress",
+        phase="model",
+        percent=82,
+        message="Downloading Kokoro-82M (~350 MB)...",
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(runtime) + os.pathsep + env.get("PYTHONPATH", "")
+    cmd = [str(py), "-m", "backend.scripts.download_models", "--models", "kokoro"]
+    emit(type="cmd", cmd=" ".join(cmd))
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(runtime),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    except OSError as exc:
+        emit(type="error", message=str(exc))
+        sys.exit(1)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        line = line.rstrip()
+        if line:
+            emit(type="log", message=line[:400])
+    if proc.wait() != 0:
+        emit(type="error", message="Kokoro model download failed")
+        sys.exit(1)
+    emit(type="progress", phase="model", percent=95, message="Kokoro model ready")
+
+
+def write_marker(runtime: Path, py: Path, *, full: bool) -> None:
+    ver = "unknown"
+    try:
+        out = subprocess.run(
+            [str(py), "-c", "import sys; print(sys.version.split()[0])"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if out.returncode == 0:
+            ver = out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    payload = {
+        "engine": "kokoro",
+        "platform": platform.platform(),
+        "python": ver,
+        "pinned_python": PINNED_PYTHON,
+        "managed_by": "uv",
+        "full": full,
+    }
+    # Phase-1 marker: env/deps only. Full marker unlocks backend launch.
+    env_marker = runtime / "backend" / ".desktop-env-ready"
+    env_marker.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if full:
+        (runtime / "backend" / ".desktop-ready").write_text(
+            json.dumps(payload, indent=2), encoding="utf-8"
+        )
+        (runtime / "backend" / ".last_engine").write_text("kokoro\n", encoding="utf-8")
+
+
+def main() -> int:
+    _configure_stdio()
+    p = argparse.ArgumentParser()
+    p.add_argument("--runtime", type=Path, required=True)
+    p.add_argument("--skip-model", action="store_true")
+    p.add_argument(
+        "--deps-only",
+        action="store_true",
+        help="Stop after venv + torch + backend deps (skip model download)",
+    )
+    args = p.parse_args()
+
+    runtime = normal_path(args.runtime.expanduser().absolute())
+    if not (runtime / "backend").is_dir():
+        emit(type="error", message=f"runtime backend missing at {runtime}")
+        return 1
+
+    emit(type="progress", phase="start", percent=1, message="Starting Voice Studio setup...")
+    emit(type="info", message=f"Runtime: {runtime}")
+
+    host_py = ensure_host_python()
+    uv = ensure_uv(runtime, host_py)
+    ensure_managed_python(uv, host_py, runtime)
+    py = ensure_venv(uv, host_py, runtime)
+    install_torch(uv, host_py, runtime, py)
+    install_backend_deps(uv, host_py, runtime, py)
+
+    if args.deps_only:
+        write_marker(runtime, py, full=False)
+        emit(
+            type="progress",
+            phase="done",
+            percent=100,
+            message="Environment ready - Python 3.12 venv + deps installed",
+        )
+        emit(type="done", ok=True, stage="env")
+        return 0
+
+    # UI is the Tauri app — no Vite/React copy under runtime/.
+    emit(
+        type="progress",
+        phase="ui",
+        percent=75,
+        message="Desktop UI is native Tauri (no separate frontend build)",
+    )
+    download_default_model(py, runtime, args.skip_model)
+    write_marker(runtime, py, full=True)
+    emit(type="progress", phase="done", percent=100, message="Setup complete")
+    emit(type="done", ok=True, stage="full")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

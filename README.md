@@ -1,0 +1,59 @@
+# Voice Studio Desktop
+
+Windows desktop app by [@fabwaseem](https://github.com/fabwaseem) — **Tauri 2** UI + managed local **Python** backend. Fully offline multi-engine text-to-speech.
+
+## What it does
+
+- Native chrome + studio UI (TTS, player, custom voices, engines)
+- **First-run setup** streams live progress while it:
+  1. Ensures host Python (winget if missing)
+  2. Installs **uv** + managed **CPython 3.12**
+  3. Creates `runtime/backend/venv` and a GPU-aware PyTorch wheel
+  4. Installs backend requirements
+  5. Downloads **Kokoro-82M** (~350 MB) as the default engine
+- Starts FastAPI (`:8880`) and talks to it from the native UI
+
+The backend is vendored under `runtime/` and packaged into the installer.
+
+## Requirements
+
+- Windows 10/11
+- Node.js 20+ / pnpm (to build the Tauri UI)
+- Rust toolchain (for `tauri dev` / `tauri build`)
+- NVIDIA driver recommended (CPU works, slower)
+
+Host Python is only needed to bootstrap setup; the app itself runs on uv-managed 3.12.
+
+## Develop
+
+```bash
+cd voice-studio-desktop
+pnpm install
+pnpm desktop
+```
+
+First launch opens the setup wizard. When setup finishes, the studio UI loads against `http://127.0.0.1:8880`.
+
+## Build installer
+
+```bash
+pnpm desktop:build
+```
+
+NSIS installer is written under `src-tauri/target/release/bundle/nsis/`.
+
+The installer embeds the Python backend sources + built-in voices. On first launch the runtime is staged into AppData (venv / models stay local and are preserved across app updates).
+
+## Layout
+
+```
+voice-studio-desktop/
+  src/                 # Tauri UI (setup + studio)
+  src-tauri/           # Rust: setup + backend process manager
+  scripts/             # desktop_setup.py (NDJSON progress)
+  runtime/             # Vendored backend + tools (no frontend/)
+```
+
+## Credit
+
+Built by [@fabwaseem](https://github.com/fabwaseem).

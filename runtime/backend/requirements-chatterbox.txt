@@ -1,0 +1,15 @@
+# Chatterbox Multilingual V3 — ISOLATED ENVIRONMENT ONLY.
+#
+# Chatterbox hard-pins transformers==5.2.0, which is INCOMPATIBLE with the
+# `vibevoice` package (transformers==4.51.3) in the main backend venv.
+# These deps therefore install into a SEPARATE venv (backend/venv-chatterbox)
+# and are driven by backend/chatterbox_worker.py as a subprocess.
+#
+# Install with:  python studio.py install-chatterbox   (or Model manager → Install)
+#
+# Do NOT `pip install -r` this file alone on Blackwell GPUs — chatterbox-tts
+# pins torch==2.6.0 which has no sm_120 kernels. studio.py always:
+#   1. installs a CUDA-matched torch(+torchaudio) first (cu128 on RTX 50-series)
+#   2. installs chatterbox-tts with --no-deps
+#   3. installs requirements-chatterbox-deps.txt
+chatterbox-tts>=0.1.7
