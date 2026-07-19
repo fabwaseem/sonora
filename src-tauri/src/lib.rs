@@ -7,6 +7,8 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(BackendState::default())
         .invoke_handler(tauri::generate_handler![
             backend::get_runtime_status,

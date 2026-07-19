@@ -40,7 +40,17 @@ First launch opens the setup wizard. When setup finishes, the studio UI loads ag
 pnpm desktop:build
 ```
 
-NSIS installer is written under `src-tauri/target/release/bundle/nsis/`.
+NSIS output lands under `src-tauri/target/release/bundle/nsis/`.
+
+## Production releases / auto-update
+
+Signed builds + Tauri auto-update (same pattern as Snipshot):
+
+```bash
+pnpm release -- --bump patch --notes "What changed"
+```
+
+See [docs/RELEASING.md](docs/RELEASING.md). Installers publish to public [`fabwaseem/voice-studio-releases`](https://github.com/fabwaseem/voice-studio-releases).
 
 The installer embeds the Python backend sources + built-in voices. On first launch the runtime is staged into AppData (venv / models stay local and are preserved across app updates).
 

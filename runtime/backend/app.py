@@ -36,7 +36,6 @@ from .api.health import router as health_router
 from .api.stream import router as stream_router
 from .api.synthesize import router as synthesize_router
 from .api.system import router as system_router
-from .api.update import router as update_router
 from .api.voices import router as voices_router
 from .config import Settings, get_settings
 from .core.engine_manager import EngineManager
@@ -53,8 +52,6 @@ from .core.gpu_gate import GpuGate
 from .services.asr_cache import AsrCache
 from .services.synthesize import SynthService
 from .services.transcribe import AsrService
-from .services.update_check import UpdateChecker
-from .services.update_run import UpdateRunner
 from .services.voices import VoiceRegistry
 
 log = logging.getLogger(__name__)
@@ -125,7 +122,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         em: EngineManager = app.state.engine_manager
         warmup = _start_background_warmup(em)
-        app.state.update_checker.refresh_async()
         try:
             yield
         finally:
@@ -271,9 +267,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "voxcpm": EngineEnvUninstaller("voxcpm", em=engine_manager),
         "qwen": EngineEnvUninstaller("qwen", em=engine_manager),
     }
-    app.state.update_checker = UpdateChecker(get_version())
-    app.state.update_runner = UpdateRunner()
-
     # ---- routers
     app.include_router(health_router)
     app.include_router(engines_router)
@@ -282,7 +275,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(download_router)
     app.include_router(cache_router)
     app.include_router(stream_router)
-    app.include_router(update_router)
     app.include_router(system_router)
     app.include_router(asr_router)
 

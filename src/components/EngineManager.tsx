@@ -1,4 +1,5 @@
 import {
+  ArrowsClockwise,
   CheckCircle,
   CircleNotch,
   DownloadSimple,
@@ -7,6 +8,7 @@ import {
   Waveform,
   X,
 } from "@phosphor-icons/react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   EngineJobBadge,
@@ -23,6 +25,7 @@ import {
   engineWeightsStatusMode,
   type EngineInfo,
 } from "@/lib/backend";
+import { checkForAppUpdate } from "@/lib/updater";
 import { cn } from "@/lib/utils";
 
 interface EngineManagerProps {
@@ -62,7 +65,21 @@ export function EngineManager({
   onClose,
   onSwitch,
 }: EngineManagerProps) {
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+
   if (!open && !sheet) return null;
+
+  const runUpdateCheck = async () => {
+    setUpdateBusy(true);
+    setUpdateMsg(null);
+    try {
+      const msg = await checkForAppUpdate(true);
+      if (msg) setUpdateMsg(msg);
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
 
   const runPrimary = async (engine: EngineInfo) => {
     const action = enginePrimaryAction(engine);
@@ -300,13 +317,30 @@ export function EngineManager({
               })}
             </div>
 
-            <div className="border-t border-[var(--color-border)] px-5 py-3 text-[11px] leading-relaxed text-[var(--color-faint)]">
-              <span className="text-[var(--color-muted)]">Install env</span> —
-              Chatterbox, OmniVoice, VoxCPM, Qwen (isolated packages).{" "}
-              <span className="text-[var(--color-muted)]">Download weights</span>{" "}
-              — VibeVoice, Kokoro, Chatterbox, OmniVoice, VoxCPM, Qwen (progress
-              bar). After Install, weight download starts automatically when
-              needed.
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] px-5 py-3">
+              <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-[var(--color-faint)]">
+                <span className="text-[var(--color-muted)]">Install env</span> —
+                Chatterbox, OmniVoice, VoxCPM, Qwen (isolated packages).{" "}
+                <span className="text-[var(--color-muted)]">Download weights</span>{" "}
+                — VibeVoice, Kokoro, Chatterbox, OmniVoice, VoxCPM, Qwen (progress
+                bar). After Install, weight download starts automatically when
+                needed.
+                {updateMsg ? (
+                  <span className="mt-1 block text-[var(--color-muted)]">
+                    {updateMsg}
+                  </span>
+                ) : null}
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={updateBusy ? CircleNotch : ArrowsClockwise}
+                disabled={updateBusy}
+                className={cn(updateBusy && "[&_svg]:animate-spin")}
+                onClick={() => void runUpdateCheck()}
+              >
+                {updateBusy ? "Checking…" : "Check for updates"}
+              </Button>
             </div>
           </div>
         </div>

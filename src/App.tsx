@@ -3,6 +3,7 @@ import { BootScreen } from "@/components/BootScreen";
 import { TitleBar } from "@/components/TitleBar";
 import { SetupWizard } from "@/components/SetupWizard";
 import { StudioShell } from "@/components/StudioShell";
+import { UpdateChecker } from "@/components/UpdateChecker";
 import { api, type SetupEvent } from "@/lib/api";
 
 type Phase = "boot" | "setup" | "starting" | "ready" | "error";
@@ -243,6 +244,7 @@ export default function App() {
   return (
     <div className="flex h-full flex-col">
       <TitleBar />
+      <UpdateChecker />
 
       {phase === "boot" || phase === "starting" ? (
         <BootScreen tone={phase === "starting" ? "starting" : "checking"} />

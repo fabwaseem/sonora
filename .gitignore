@@ -18,6 +18,15 @@ dist-ssr
 # Tauri
 src-tauri/target
 
+# Release / updater
+.env
+.env.*
+!.env.example
+.release-staging/
+latest.json
+*.key
+*.key.pub
+
 # Runtime installs (created on first setup)
 runtime/backend/venv/
 runtime/backend/venv-*/

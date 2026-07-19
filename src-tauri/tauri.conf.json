@@ -30,6 +30,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
     "publisher": "fabwaseem",
     "shortDescription": "Local multi-engine text-to-speech studio",
     "longDescription": "Fully offline Voice Studio desktop app — generate speech with open-source TTS engines on your machine.",
@@ -59,5 +60,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVBRDU2MTFGREEyNDYyMzUKUldRMVlpVGFIMkhWV3RwTlllUXRrbUNsdVNFLzU1MUEvSWJ5WTR5enIraUp3RlBXL2hsVkU2NUEK",
+      "endpoints": [
+        "https://github.com/fabwaseem/voice-studio-releases/releases/latest/download/latest.json"
+      ]
+    }
   }
 }
