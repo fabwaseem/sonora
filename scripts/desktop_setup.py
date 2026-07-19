@@ -8,7 +8,7 @@ are not tied to whatever the user happens to have on PATH.
 Emits one NDJSON object per line on stdout for the Tauri UI.
 
 Usage:
-  python scripts/desktop_setup.py --runtime <dir> [--skip-model] [--deps-only]
+  python scripts/desktop_setup.py --runtime <dir> [--skip-model] [--deps-only] [--reset]
 """
 
 from __future__ import annotations
@@ -24,6 +24,21 @@ from pathlib import Path
 
 # Pin so every machine gets the same interpreter (matches VoxCPM 3.10-3.12).
 PINNED_PYTHON = "3.12"
+
+# Human-friendly labels for heartbeat / progress (UI may also map these).
+PHASE_LABELS = {
+    "start": "getting started",
+    "hostpy": "checking Python",
+    "uv": "installing tools",
+    "python": "installing Python",
+    "venv": "creating workspace",
+    "torch": "installing the AI engine",
+    "deps": "installing packages",
+    "kokoro": "preparing the voice engine",
+    "model": "downloading the voice model",
+    "ui": "finishing up",
+    "done": "done",
+}
 
 
 def _configure_stdio() -> None:
@@ -125,13 +140,14 @@ def run_streaming(
         while not stop_hb.wait(heartbeat_s):
             elapsed = int(time.monotonic() - started)
             mins, secs = divmod(elapsed, 60)
+            label = PHASE_LABELS.get(phase, phase)
             emit(
                 type="progress",
                 phase=phase,
                 percent=percent_start,
                 message=(
-                    f"Still working on {phase}... "
-                    f"{mins}m {secs:02d}s elapsed (large downloads can take a while)"
+                    f"Still {label}… {mins}m {secs:02d}s elapsed "
+                    "(large downloads can take a while)"
                 ),
             )
 
@@ -556,7 +572,7 @@ def install_torch(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
         type="progress",
         phase="torch",
         percent=20,
-        message="Installing PyTorch (CUDA wheel can be ~2-3 GB - please wait)...",
+        message="Installing the AI engine (this can take a few minutes)…",
     )
     index = detect_cuda_index(runtime)
     tag = None
@@ -588,7 +604,7 @@ def install_torch(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
 
 
 def install_backend_deps(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
-    emit(type="progress", phase="deps", percent=52, message="Installing backend dependencies...")
+    emit(type="progress", phase="deps", percent=52, message="Installing packages…")
     req = runtime / "backend" / "requirements.txt"
     env = uv_env(runtime)
     base_cmd = uv_cmd(
@@ -810,10 +826,17 @@ def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
         type="progress",
         phase="model",
         percent=82,
-        message="Downloading Kokoro-82M (~350 MB)...",
+        message="Downloading the voice model (~350 MB)…",
     )
+    models = runtime / "backend" / "models"
+    models.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(runtime) + os.pathsep + env.get("PYTHONPATH", "")
+    # Avoid WinError 1314 (symlink privilege) on Windows without Developer Mode.
+    env["HF_HUB_DISABLE_SYMLINKS"] = "1"
+    env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+    env["HF_HOME"] = str(models)
+    env["HUGGINGFACE_HUB_CACHE"] = str(models / "hub")
     cmd = [str(py), "-m", "backend.scripts.download_models", "--models", "kokoro"]
     emit(type="cmd", cmd=" ".join(cmd))
     try:
@@ -829,14 +852,72 @@ def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
         emit(type="error", message=str(exc))
         sys.exit(1)
     assert proc.stdout is not None
+    recent: list[str] = []
     for line in proc.stdout:
         line = line.rstrip()
         if line:
+            recent.append(line)
+            if len(recent) > 40:
+                del recent[:-40]
             emit(type="log", message=line[:400])
     if proc.wait() != 0:
-        emit(type="error", message="Kokoro model download failed")
+        blob = "\n".join(recent)
+        if "WinError 1314" in blob or "symlink" in blob.lower():
+            # Partial symlink cache can block retries — clear Kokoro hub dir.
+            kokoro_hub = models / "hub" / "models--hexgrad--Kokoro-82M"
+            if kokoro_hub.exists():
+                shutil.rmtree(kokoro_hub, ignore_errors=True)
+            emit(
+                type="error",
+                message=(
+                    "Model download hit a Windows file-link limit. "
+                    "Tap Try again — Voice Studio will use a safer download mode."
+                ),
+            )
+        else:
+            emit(type="error", message="Voice model download failed. Check your connection and try again.")
         sys.exit(1)
     emit(type="progress", phase="model", percent=95, message="Kokoro model ready")
+
+
+def check_internet() -> bool:
+    """Quick connectivity probe before downloads. Returns True if online."""
+    import socket
+
+    targets = [("1.1.1.1", 443), ("pypi.org", 443), ("huggingface.co", 443)]
+    for host, port in targets:
+        try:
+            with socket.create_connection((host, port), timeout=2.0):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def reset_partial_install(runtime: Path) -> None:
+    """Wipe incomplete install artifacts so setup can start clean.
+
+    Keeps downloaded models / HF cache and uv cache to avoid re-downloading GBs.
+    """
+    backend = runtime / "backend"
+    emit(type="progress", phase="start", percent=1, message="Clearing incomplete setup…")
+    for name in (".desktop-ready", ".desktop-env-ready"):
+        marker = backend / name
+        if marker.is_file():
+            try:
+                marker.unlink()
+                emit(type="info", message=f"Removed {name}")
+            except OSError as exc:
+                emit(type="info", message=f"Could not remove {name}: {exc}")
+
+    vd = venv_dir(runtime)
+    if vd.exists():
+        emit(type="info", message="Removing incomplete app environment…")
+        shutil.rmtree(vd, ignore_errors=True)
+        if vd.exists():
+            emit(type="error", message=f"Could not fully remove {vd} — close other apps using it and retry")
+            sys.exit(1)
+    emit(type="progress", phase="start", percent=2, message="Ready to set up from scratch")
 
 
 def write_marker(runtime: Path, py: Path, *, full: bool) -> None:
@@ -880,6 +961,11 @@ def main() -> int:
         action="store_true",
         help="Stop after venv + torch + backend deps (skip model download)",
     )
+    p.add_argument(
+        "--reset",
+        action="store_true",
+        help="Delete venv + ready markers, then run a fresh setup (keeps models)",
+    )
     args = p.parse_args()
 
     runtime = normal_path(args.runtime.expanduser().absolute())
@@ -887,7 +973,18 @@ def main() -> int:
         emit(type="error", message=f"runtime backend missing at {runtime}")
         return 1
 
-    emit(type="progress", phase="start", percent=1, message="Starting Voice Studio setup...")
+    if args.reset:
+        reset_partial_install(runtime)
+
+    emit(type="progress", phase="start", percent=1, message="Checking internet connection…")
+    if not check_internet():
+        emit(
+            type="error",
+            message="No internet connection. Connect to Wi‑Fi or Ethernet, then try again.",
+        )
+        return 1
+
+    emit(type="progress", phase="start", percent=2, message="Setting up Voice Studio…")
     emit(type="info", message=f"Runtime: {runtime}")
 
     host_py = ensure_host_python()

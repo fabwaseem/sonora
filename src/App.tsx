@@ -17,47 +17,171 @@ export default function App() {
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [envOnlyReady, setEnvOnlyReady] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [launchReady, setLaunchReady] = useState(false);
+  const [offline, setOffline] = useState(false);
   const lastLogRef = useRef<string>("");
+  const setupStartedRef = useRef(false);
+  const runningRef = useRef(false);
+  const pendingResetRef = useRef(false);
 
   const pushLog = useCallback((line: string) => {
     if (line === lastLogRef.current) return;
     lastLogRef.current = line;
-    setLog((prev) => [...prev.slice(-400), line]);
+    setLog((prev) => [...prev.slice(-500), line]);
   }, []);
 
   const enterStudio = useCallback(async () => {
     setPhase("starting");
     setError(null);
+    setOffline(false);
     try {
       const port = await api.startBackend();
       setBackendUrl(`http://127.0.0.1:${port}`);
       setPhase("ready");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      pushLog(msg);
       setPhase("setup");
+      // Setup may already be done — don't auto-rerun the installer.
+      try {
+        const status = await api.status();
+        if (status.ready) {
+          setLaunchReady(true);
+          setupStartedRef.current = true;
+        } else {
+          setLaunchReady(false);
+          setupStartedRef.current = false;
+        }
+      } catch {
+        setLaunchReady(false);
+        setupStartedRef.current = false;
+      }
     }
-  }, []);
+  }, [pushLog]);
+
+  const startSetup = useCallback(
+    async (opts?: { reset?: boolean }) => {
+      if (runningRef.current) return;
+      runningRef.current = true;
+      setupStartedRef.current = true;
+      const reset = Boolean(opts?.reset || pendingResetRef.current);
+      pendingResetRef.current = false;
+
+      setRunning(true);
+      setError(null);
+      setOffline(false);
+      setPhase("setup");
+      setPercent(1);
+      setSetupPhase("start");
+      setMessage("Checking internet connection…");
+      setElapsedSec(0);
+      setLog([]);
+      lastLogRef.current = "";
+
+      try {
+        const online = await api.checkOnline();
+        if (!online) {
+          const msg =
+            "No internet connection. Connect to Wi‑Fi or Ethernet, then try again.";
+          setOffline(true);
+          setError(msg);
+          pushLog(msg);
+          setMessage("Waiting for internet…");
+          setPercent(0);
+          return;
+        }
+
+        setMessage(
+          reset
+            ? "Clearing incomplete setup…"
+            : envOnlyReady
+              ? "Continuing setup…"
+              : "Setting up…",
+        );
+        pushLog("Internet OK — starting setup.");
+
+        await api.runSetup(reset);
+        setPercent(100);
+        setSetupPhase("done");
+        setMessage("Setup complete — opening studio…");
+        setEnvOnlyReady(false);
+        setLaunchReady(true);
+        await enterStudio();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        // Keep a specific NDJSON error (e.g. model download) instead of
+        // the generic Rust "setup failed: exit code: 1".
+        setError((prev) => {
+          if (prev && !/^setup (failed|exited)/i.test(prev)) return prev;
+          if (/WinError 1314|symlink/i.test(msg)) {
+            return "Model download hit a Windows file-link limit. Tap Try again.";
+          }
+          return msg;
+        });
+        pushLog(msg);
+        setPhase("setup");
+        setupStartedRef.current = true;
+      } finally {
+        runningRef.current = false;
+        setRunning(false);
+      }
+    },
+    [enterStudio, envOnlyReady, pushLog],
+  );
 
   const boot = useCallback(async () => {
     try {
       const status = await api.status();
       setBackendUrl(status.backendUrl);
-      // Phase-1 left .desktop-env-ready; full ready is .desktop-ready.
       setEnvOnlyReady(Boolean(status.envReady) && !status.ready);
-      if (!status.ready) {
-        setPhase("setup");
+
+      if (status.ready) {
+        await enterStudio();
         return;
       }
-      await enterStudio();
+
+      setPhase("setup");
+      // Broken / half-finished install → wipe then continue automatically.
+      if (status.needsReset || status.resumeMode === "repair") {
+        pendingResetRef.current = true;
+        setMessage("Previous setup was interrupted — starting fresh…");
+        pushLog("Incomplete install detected; resetting before setup.");
+      } else if (status.envReady) {
+        setMessage("Continuing where we left off…");
+      } else {
+        setMessage("Preparing first-time setup…");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPhase("setup");
     }
-  }, [enterStudio]);
+  }, [enterStudio, pushLog]);
 
   useEffect(() => {
     void boot();
   }, [boot]);
+
+  // Auto-start setup once we land on the setup screen (no Start button).
+  useEffect(() => {
+    if (phase !== "setup") return;
+    if (runningRef.current || setupStartedRef.current) return;
+    if (error) return;
+    const t = window.setTimeout(() => {
+      void startSetup();
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [phase, error, startSetup]);
+
+  useEffect(() => {
+    if (!running) return;
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
 
   useEffect(() => {
     let active = true;
@@ -72,7 +196,10 @@ export default function App() {
           pushLog(ev.message);
         }
         if (ev.type === "error") {
-          setError(ev.message ?? "Setup failed");
+          const msg = ev.message ?? "Setup failed";
+          if (/no internet|offline/i.test(msg)) setOffline(true);
+          setError(msg);
+          runningRef.current = false;
           setRunning(false);
         }
         if (ev.type === "done") {
@@ -94,27 +221,24 @@ export default function App() {
     };
   }, [pushLog]);
 
-  const startSetup = useCallback(async () => {
-    setRunning(true);
+  const handleRetry = useCallback(() => {
     setError(null);
-    setPercent(1);
-    setMessage("Starting...");
-    setLog([]);
-    lastLogRef.current = "";
-    try {
-      await api.runSetup();
-      setPercent(100);
-      setSetupPhase("done");
-      setMessage("Setup complete — starting studio…");
-      setEnvOnlyReady(false);
-      await enterStudio();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setPhase("setup");
-    } finally {
-      setRunning(false);
+    setOffline(false);
+    if (launchReady) {
+      void enterStudio();
+      return;
     }
-  }, [enterStudio]);
+    setupStartedRef.current = false;
+    void startSetup({ reset: false });
+  }, [enterStudio, launchReady, startSetup]);
+
+  const handleStartFresh = useCallback(() => {
+    setupStartedRef.current = false;
+    setLaunchReady(false);
+    setOffline(false);
+    setError(null);
+    void startSetup({ reset: true });
+  }, [startSetup]);
 
   return (
     <div className="flex h-full flex-col">
@@ -133,8 +257,12 @@ export default function App() {
             message={message}
             log={log}
             error={error}
+            elapsedSec={elapsedSec}
             continueSetup={envOnlyReady}
-            onStart={() => void startSetup()}
+            launchFailed={launchReady && Boolean(error)}
+            offline={offline}
+            onRetry={handleRetry}
+            onStartFresh={handleStartFresh}
           />
         </div>
       ) : null}

@@ -1,10 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+export type SetupResumeMode = "fresh" | "continue" | "repair";
+
 export interface RuntimeStatus {
   runtime: string;
   ready: boolean;
   envReady: boolean;
+  resumeMode?: SetupResumeMode;
+  needsReset?: boolean;
   port: number;
   backendUrl: string;
 }
@@ -18,7 +22,9 @@ export interface SetupEvent {
 
 export const api = {
   status: () => invoke<RuntimeStatus>("get_runtime_status"),
-  runSetup: () => invoke<void>("run_setup"),
+  checkOnline: () => invoke<boolean>("check_online"),
+  runSetup: (reset = false) => invoke<void>("run_setup", { reset }),
+  resetSetup: () => invoke<void>("reset_setup"),
   startBackend: () => invoke<number>("start_backend"),
   stopBackend: () => invoke<void>("stop_backend"),
   openModelsFolder: () => invoke<void>("open_models_folder"),

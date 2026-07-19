@@ -26,6 +26,7 @@ import {
   engineNeedsWeightDownload,
   isFileBackedVoice,
   isUserVoice,
+  voiceHasSampleAudio,
   voiceUsableByEngine,
   type BackendClient,
   type EngineInfo,
@@ -387,25 +388,29 @@ export function VoicesManagerScreen({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    <IconBtn
-                      label={playing ? "Pause preview" : "Preview"}
-                      onClick={() => void togglePreview(v)}
-                      disabled={previewBusyId === v.id}
-                    >
-                      {previewBusyId === v.id ? (
-                        <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                      ) : playing ? (
-                        <Pause size={16} weight="fill" />
-                      ) : (
-                        <Play size={16} weight="fill" />
-                      )}
-                    </IconBtn>
-                    <IconBtn
-                      label="Download"
-                      onClick={() => void downloadOne(v)}
-                    >
-                      <DownloadSimple size={16} weight="bold" />
-                    </IconBtn>
+                    {voiceHasSampleAudio(v) ? (
+                      <>
+                        <IconBtn
+                          label={playing ? "Pause preview" : "Preview"}
+                          onClick={() => void togglePreview(v)}
+                          disabled={previewBusyId === v.id}
+                        >
+                          {previewBusyId === v.id ? (
+                            <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                          ) : playing ? (
+                            <Pause size={16} weight="fill" />
+                          ) : (
+                            <Play size={16} weight="fill" />
+                          )}
+                        </IconBtn>
+                        <IconBtn
+                          label="Download"
+                          onClick={() => void downloadOne(v)}
+                        >
+                          <DownloadSimple size={16} weight="bold" />
+                        </IconBtn>
+                      </>
+                    ) : null}
                     <Button
                       variant={compatible ? "secondary" : "soft"}
                       className="h-8 px-3 text-[11px]"

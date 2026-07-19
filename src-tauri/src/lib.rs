@@ -10,7 +10,9 @@ pub fn run() {
         .manage(BackendState::default())
         .invoke_handler(tauri::generate_handler![
             backend::get_runtime_status,
+            backend::check_online,
             backend::run_setup,
+            backend::reset_setup,
             backend::start_backend,
             backend::stop_backend,
             backend::open_models_folder,

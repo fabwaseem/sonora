@@ -13,9 +13,19 @@ export interface Voice {
   sample_rate?: number | null;
 }
 
+/**
+ * True when the voice has an on-disk sample (playable / downloadable).
+ * Engine speaker catalogs (Kokoro, Qwen, …) share source="builtin" but
+ * omit size_bytes — they are synthesize-only, not clone refs.
+ */
+export function voiceHasSampleAudio(voice: Voice): boolean {
+  return voice.size_bytes != null && voice.size_bytes > 0;
+}
+
 /** Filesystem clone refs (built-in library + user uploads), not engine catalogs. */
 export function isFileBackedVoice(voice: Voice): boolean {
-  return voice.source === "builtin" || voice.source === "upload";
+  if (voice.source === "upload") return true;
+  return voice.source === "builtin" && voiceHasSampleAudio(voice);
 }
 
 export function isUserVoice(voice: Voice): boolean {

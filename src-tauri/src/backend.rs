@@ -172,16 +172,57 @@ pub fn is_env_ready(runtime: &Path) -> bool {
         && venv_python(runtime).is_file()
 }
 
+pub fn venv_dir(runtime: &Path) -> PathBuf {
+    runtime.join("backend").join("venv")
+}
+
 pub fn venv_python(runtime: &Path) -> PathBuf {
     if cfg!(windows) {
-        runtime
-            .join("backend")
-            .join("venv")
-            .join("Scripts")
-            .join("python.exe")
+        venv_dir(runtime).join("Scripts").join("python.exe")
     } else {
-        runtime.join("backend").join("venv").join("bin").join("python")
+        venv_dir(runtime).join("bin").join("python")
     }
+}
+
+/// Decide whether an interrupted install can resume or must be wiped.
+///
+/// - `continue` — venv/python look usable; rerun setup (idempotent skips).
+/// - `fresh` — nothing meaningful started yet.
+/// - `repair` — markers or half-built venv without a working python → reset first.
+pub fn setup_resume_mode(runtime: &Path) -> &'static str {
+    let py_ok = venv_python(runtime).is_file();
+    let venv_exists = venv_dir(runtime).is_dir();
+    let env_marker = runtime
+        .join("backend")
+        .join(".desktop-env-ready")
+        .is_file();
+    let ready_marker = runtime.join("backend").join(".desktop-ready").is_file();
+
+    if py_ok {
+        return "continue";
+    }
+    if env_marker || ready_marker || venv_exists {
+        return "repair";
+    }
+    "fresh"
+}
+
+/// Remove incomplete setup artifacts (venv + ready markers). Keeps models/cache.
+pub fn wipe_partial_setup(runtime: &Path) -> Result<(), String> {
+    let backend = runtime.join("backend");
+    for name in [".desktop-ready", ".desktop-env-ready"] {
+        let marker = backend.join(name);
+        if marker.is_file() {
+            std::fs::remove_file(&marker)
+                .map_err(|e| format!("failed to remove {}: {e}", marker.display()))?;
+        }
+    }
+    let vd = venv_dir(runtime);
+    if vd.exists() {
+        std::fs::remove_dir_all(&vd)
+            .map_err(|e| format!("failed to remove {}: {e}", vd.display()))?;
+    }
+    Ok(())
 }
 
 pub fn setup_script_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -210,11 +251,43 @@ pub fn setup_script_path(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
+/// Probe outbound connectivity (DNS + TCP 443). Setup downloads need the network.
+pub fn probe_online() -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    // Hosts the installer actually needs, plus a DNS-free IP fallback first.
+    const TARGETS: &[(&str, u16)] = &[
+        ("1.1.1.1", 443),
+        ("pypi.org", 443),
+        ("huggingface.co", 443),
+    ];
+
+    for &(host, port) in TARGETS {
+        let Ok(addrs) = (host, port).to_socket_addrs() else {
+            continue;
+        };
+        for addr in addrs.take(1) {
+            if TcpStream::connect_timeout(&addr, TIMEOUT).is_ok() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[tauri::command]
+pub fn check_online() -> bool {
+    probe_online()
+}
+
 #[tauri::command]
 pub fn get_runtime_status(app: AppHandle) -> Result<serde_json::Value, String> {
     let runtime = runtime_dir(&app)?;
     let ready = is_setup_complete(&runtime);
     let env_ready = is_env_ready(&runtime);
+    let resume = setup_resume_mode(&runtime);
     let port = {
         let state = app.state::<BackendState>();
         let value = *state.port.lock().map_err(|e| e.to_string())?;
@@ -224,26 +297,44 @@ pub fn get_runtime_status(app: AppHandle) -> Result<serde_json::Value, String> {
         "runtime": runtime.to_string_lossy(),
         "ready": ready,
         "envReady": env_ready,
+        "resumeMode": resume,
+        "needsReset": resume == "repair",
         "port": port,
         "backendUrl": format!("http://127.0.0.1:{port}"),
     }))
 }
 
 #[tauri::command]
-pub async fn run_setup(app: AppHandle) -> Result<(), String> {
+pub fn reset_setup(app: AppHandle) -> Result<(), String> {
+    let runtime = runtime_dir(&app)?;
+    wipe_partial_setup(&runtime)
+}
+
+#[tauri::command]
+pub async fn run_setup(app: AppHandle, reset: Option<bool>) -> Result<(), String> {
     let runtime = runtime_dir(&app)?;
     let script = setup_script_path(&app)?;
+    let do_reset = reset.unwrap_or(false);
     let host = app.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = Command::new(sys_python()?);
         configure_command(&mut cmd);
-        let mut child = cmd
-            .arg("-u")
+        cmd.arg("-u")
             .arg(&script)
             .arg("--runtime")
-            .arg(&runtime)
+            .arg(&runtime);
+        if do_reset {
+            cmd.arg("--reset");
+        }
+        let models = runtime.join("backend").join("models");
+        let _ = std::fs::create_dir_all(&models);
+        let mut child = cmd
             .env("PYTHONUNBUFFERED", "1")
+            .env("HF_HOME", &models)
+            .env("HUGGINGFACE_HUB_CACHE", models.join("hub"))
+            .env("HF_HUB_DISABLE_SYMLINKS", "1")
+            .env("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -400,6 +491,9 @@ pub async fn start_backend(app: AppHandle, state: State<'_, BackendState>) -> Re
     let _ = std::fs::create_dir_all(&models);
     cmd.env("HF_HOME", &models);
     cmd.env("HUGGINGFACE_HUB_CACHE", models.join("hub"));
+    // Windows: avoid WinError 1314 when creating HF cache symlinks.
+    cmd.env("HF_HUB_DISABLE_SYMLINKS", "1");
+    cmd.env("HF_HUB_DISABLE_SYMLINKS_WARNING", "1");
 
     let mut child = cmd
         .spawn()
@@ -472,12 +566,18 @@ pub async fn download_model(app: AppHandle, engine: String) -> Result<(), String
     tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = Command::new(&py);
         configure_command(&mut cmd);
+        let models = runtime.join("backend").join("models");
+        let _ = std::fs::create_dir_all(&models);
         let mut child = cmd
             .current_dir(&runtime)
             .arg("-m")
             .arg("backend.scripts.download_models")
             .arg("--models")
             .arg(&engine_name)
+            .env("HF_HOME", &models)
+            .env("HUGGINGFACE_HUB_CACHE", models.join("hub"))
+            .env("HF_HUB_DISABLE_SYMLINKS", "1")
+            .env("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

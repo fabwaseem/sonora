@@ -34,6 +34,12 @@ def configure_hf_cache(models_dir: Path | str) -> Path:
     # var is deprecated in transformers 5.x. HF_HOME is the umbrella
     # var that both huggingface_hub and transformers respect.
 
+    # Windows often lacks symlink privilege (needs Developer Mode or admin).
+    # Force copy/move cache mode so downloads don't die with WinError 1314.
+    # Harmless on other platforms; slightly more disk if multiple revisions.
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
     # Some libraries inspect XDG_CACHE_HOME too. Point it at our
     # project-local cache root so any other XDG-aware tool (datasets,
     # tokenizers) also lands here.

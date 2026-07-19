@@ -1,24 +1,44 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  CheckCircle,
-  CircleNotch,
+  ArrowClockwise,
   Copy,
-  DownloadSimple,
-  Sparkle,
+  WarningCircle,
+  Waveform,
+  WifiSlash,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 
-const STEPS = [
-  { id: "hostpy", label: "Host Python" },
-  { id: "uv", label: "Install uv" },
-  { id: "python", label: "Managed 3.12" },
-  { id: "venv", label: "App venv" },
-  { id: "torch", label: "PyTorch" },
-  { id: "deps", label: "Backend deps" },
-  { id: "kokoro", label: "Kokoro runtime" },
-  { id: "model", label: "Kokoro model" },
-] as const;
+const PHASE_COPY: Record<string, string> = {
+  start: "Getting started…",
+  hostpy: "Checking your computer…",
+  uv: "Installing helper tools…",
+  python: "Installing Python…",
+  venv: "Creating your studio workspace…",
+  torch: "Installing the AI engine…",
+  deps: "Installing packages…",
+  kokoro: "Preparing the voice engine…",
+  model: "Downloading the voice model…",
+  ui: "Almost done…",
+  done: "Ready",
+};
+
+function formatElapsed(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}m ${s.toString().padStart(2, "0")}s` : `${s}s`;
+}
+
+function friendlyMessage(phase: string, message: string): string {
+  const mapped = PHASE_COPY[phase];
+  if (!message.trim()) return mapped ?? "Working…";
+  // Prefer our friendly phase label when the backend message is technical.
+  const technical =
+    /venv|uv\.|torch|cuda|cu\d{2,3}|GPU detection|pip |site-packages|traceback|\\\\|\/backend\//i.test(
+      message,
+    );
+  if (technical && mapped) return mapped;
+  return message;
+}
 
 interface SetupWizardProps {
   running: boolean;
@@ -27,9 +47,14 @@ interface SetupWizardProps {
   message: string;
   log: string[];
   error: string | null;
-  onStart: () => void;
-  /** True when phase-1 env exists but full marker (model) is still missing. */
+  elapsedSec: number;
   continueSetup?: boolean;
+  /** Setup finished but the studio failed to open. */
+  launchFailed?: boolean;
+  /** Blocked before install because there is no network. */
+  offline?: boolean;
+  onRetry: () => void;
+  onStartFresh: () => void;
 }
 
 export function SetupWizard({
@@ -39,183 +64,222 @@ export function SetupWizard({
   message,
   log,
   error,
-  onStart,
+  elapsedSec,
   continueSetup = false,
+  launchFailed = false,
+  offline = false,
+  onRetry,
+  onStartFresh,
 }: SetupWizardProps) {
   const [copied, setCopied] = useState(false);
-  const mappedPhase = phase === "ui" ? "deps" : phase;
-  const activeIdx = Math.max(
-    0,
-    STEPS.findIndex((s) => s.id === mappedPhase),
+  const [copyFailed, setCopyFailed] = useState(false);
+
+  const statusText = useMemo(
+    () => friendlyMessage(phase, message),
+    [phase, message],
   );
 
+  const title = error
+    ? offline
+      ? "You’re offline"
+      : launchFailed
+        ? "Couldn’t open your studio"
+        : "Setup couldn’t finish"
+    : continueSetup
+      ? "Finishing setup"
+      : "Setting up your studio";
+
+  const subtitle = error
+    ? offline
+      ? "Setup needs the internet to download Python packages and the voice model. Connect, then try again."
+      : launchFailed
+        ? "Setup looks complete, but the studio didn’t start. Copy the logs if you need help, then try again."
+        : "Something went wrong. You can copy the logs to share, try again, or start fresh."
+    : continueSetup
+      ? "Your environment is ready — downloading the voice model now."
+      : "This only happens once. We’ll install everything Voice Studio needs on this computer.";
+
   const copyLogs = async () => {
-    const text = log.join("\n");
-    if (!text.trim()) return;
+    const header = [
+      "Voice Studio setup logs",
+      `phase=${phase} percent=${percent}`,
+      error ? `error=${error}` : null,
+      "---",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const text = `${header}\n${log.join("\n")}`.trim();
+    if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      setCopyFailed(false);
+      window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.left = "-9999px";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        setCopied(true);
+        setCopyFailed(false);
+        window.setTimeout(() => setCopied(false), 1800);
+      } catch {
+        setCopyFailed(true);
+      }
     }
   };
 
+  // Keep progress bar from looking frozen at 0 while bootstrapping.
+  const displayPercent = running
+    ? Math.min(99, Math.max(percent || 1, 1))
+    : error
+      ? percent
+      : percent;
+
+  useEffect(() => {
+    setCopied(false);
+    setCopyFailed(false);
+  }, [error]);
+
   return (
-    <div className="flex h-full flex-col gap-4 p-5 pt-2">
-      <div className="panel flex flex-1 flex-col overflow-hidden p-6">
-        <div className="mb-6 max-w-xl">
-          <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-accent-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--color-accent)]">
-            <Sparkle size={12} weight="fill" />
-            {continueSetup ? "Almost there" : "First run"}
-          </div>
-          <h1 className="font-[family-name:var(--font-display)] text-[28px] font-semibold leading-tight tracking-tight text-[var(--color-fg)]">
-            {continueSetup
-              ? "Finish setup — download Kokoro"
-              : "Set up your local studio"}
-          </h1>
-          <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-muted)]">
-            {continueSetup ? (
-              <>
-                Your Python environment is ready. Next we download{" "}
-                <span className="text-[var(--color-fg)]">Kokoro-82M</span> (~350
-                MB), then open the native studio UI — no separate web frontend.
-              </>
+    <div className="boot-screen relative flex h-full flex-1 flex-col items-center justify-center overflow-hidden px-6">
+      <div className="boot-glow" aria-hidden />
+
+      <div className="relative z-10 flex w-full max-w-md flex-col items-center text-center">
+        <div className="boot-mark mb-7 flex h-14 w-14 items-center justify-center rounded-[18px] bg-[var(--color-surface-2)] ring-1 ring-[var(--color-border)]">
+          {error ? (
+            offline ? (
+              <WifiSlash
+                size={28}
+                weight="fill"
+                className="text-[var(--color-danger)]"
+              />
             ) : (
-              <>
-                Installs a private{" "}
-                <span className="text-[var(--color-fg)]">uv</span>-managed{" "}
-                <span className="text-[var(--color-fg)]">Python 3.12</span>{" "}
-                environment, backend packages, and the smallest default engine —{" "}
-                <span className="text-[var(--color-fg)]">Kokoro-82M</span> (~350
-                MB) — so you can generate right after setup. The Tauri app is the
-                only UI.
-              </>
-            )}
-          </p>
-        </div>
-
-        <div className="mb-5 grid gap-2 sm:grid-cols-4 lg:grid-cols-8">
-          {STEPS.map((step, i) => {
-            const done =
-              percent >= 100 ||
-              i < activeIdx ||
-              (phase === "done" && percent === 100);
-            const current = !done && step.id === mappedPhase;
-            return (
-              <div
-                key={step.id}
-                className={cn(
-                  "inset flex items-center gap-2 px-2.5 py-2",
-                  current && "border-[var(--color-accent)]/40",
-                )}
-              >
-                {done ? (
-                  <CheckCircle
-                    size={14}
-                    className="text-[var(--color-success)]"
-                    weight="fill"
-                  />
-                ) : current && running ? (
-                  <CircleNotch
-                    size={14}
-                    className="animate-spin text-[var(--color-accent)]"
-                  />
-                ) : (
-                  <span className="h-2 w-2 rounded-full bg-[var(--color-faint)]" />
-                )}
-                <span className="truncate text-[11px] text-[var(--color-muted)]">
-                  {step.label}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="mb-2 flex items-end justify-between gap-3">
-          <div>
-            <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--color-faint)]">
-              Progress
-            </div>
-            <div className="mt-1 text-[13px] text-[var(--color-fg)]">
-              {message || "Ready when you are"}
-            </div>
-          </div>
-          <div className="font-mono text-[12px] text-[var(--color-accent)]">
-            {percent}%
-          </div>
-        </div>
-        <div className="inset mb-4 h-2 overflow-hidden p-0">
-          <div
-            className="h-full rounded-[inherit] bg-[linear-gradient(90deg,var(--color-accent),var(--color-accent-2))] transition-[width] duration-300"
-            style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
-          />
-        </div>
-
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--color-faint)]">
-            Setup log
-          </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={Copy}
-            disabled={log.length === 0}
-            onClick={() => void copyLogs()}
-          >
-            {copied ? "Copied" : "Copy logs"}
-          </Button>
-        </div>
-        <div
-          className="inset mb-4 min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-[var(--color-muted)] select-text"
-          style={{ userSelect: "text", WebkitUserSelect: "text" }}
-        >
-          {log.length === 0 ? (
-            <span className="text-[var(--color-faint)]">
-              Setup log will appear here…
-            </span>
+              <WarningCircle
+                size={28}
+                weight="fill"
+                className="text-[var(--color-danger)]"
+              />
+            )
           ) : (
-            <pre className="m-0 whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed">
-              {log.join("\n")}
-            </pre>
+            <Waveform
+              size={26}
+              weight="bold"
+              className="text-[var(--color-accent)]"
+            />
           )}
         </div>
 
-        {error ? (
-          <div className="mb-3 rounded-[10px] border border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10 px-3 py-2 text-[12px] text-[var(--color-danger)] select-text">
-            {error}
-          </div>
-        ) : null}
-
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-[11px] text-[var(--color-faint)]">
-            Needs network. App Python is always uv-managed 3.12.
-          </p>
-          <Button
-            size="lg"
-            onClick={onStart}
-            disabled={running}
-            icon={running ? CircleNotch : DownloadSimple}
-            className={running ? "[&_svg]:animate-spin" : undefined}
-          >
-            {running
-              ? "Setting up…"
-              : error
-                ? "Retry setup"
-                : continueSetup
-                  ? "Continue setup"
-                  : "Start setup"}
-          </Button>
+        <div className="mb-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--color-faint)]">
+          Voice Studio
         </div>
+
+        <h1 className="text-balance text-[22px] font-semibold tracking-[-0.02em] text-[var(--color-fg)]">
+          {title}
+        </h1>
+
+        <p className="mt-2 text-pretty text-[13px] leading-relaxed text-[var(--color-muted)]">
+          {subtitle}
+        </p>
+
+        {!error ? (
+          <>
+            <div
+              className="boot-wave mt-8 flex h-8 items-end justify-center gap-1.5"
+              aria-hidden
+            >
+              {Array.from({ length: 5 }, (_, i) => (
+                <span
+                  key={i}
+                  className="boot-bar"
+                  style={{ animationDelay: `${i * 0.12}s` }}
+                />
+              ))}
+            </div>
+
+            <div className="mt-8 w-full">
+              <div className="mb-2 flex items-center justify-between gap-3 text-left">
+                <p className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-fg)]">
+                  {statusText}
+                </p>
+                <span className="shrink-0 font-mono text-[12px] tabular-nums text-[var(--color-accent)]">
+                  {displayPercent}%
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-[var(--color-surface-2)] ring-1 ring-[var(--color-border)]">
+                <div
+                  className="h-full rounded-full bg-[linear-gradient(90deg,var(--color-accent),var(--color-accent-2))] transition-[width] duration-500 ease-out"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, displayPercent))}%`,
+                  }}
+                />
+              </div>
+              <p className="mt-2 text-[11px] text-[var(--color-faint)]">
+                {running
+                  ? `${formatElapsed(elapsedSec)} elapsed · needs a network connection`
+                  : "Needs a network connection · one-time setup"}
+              </p>
+            </div>
+          </>
+        ) : (
+          <div className="mt-8 w-full space-y-4">
+            <div className="rounded-[12px] border border-[var(--color-danger)]/30 bg-[var(--color-danger)]/10 px-3.5 py-3 text-left text-[12px] leading-relaxed text-[var(--color-danger)] select-text">
+              {error}
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+              {!offline && !launchFailed ? (
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  icon={Copy}
+                  disabled={log.length === 0}
+                  onClick={() => void copyLogs()}
+                >
+                  {copied ? "Copied" : copyFailed ? "Copy failed" : "Copy logs"}
+                </Button>
+              ) : null}
+              <Button
+                size="lg"
+                icon={ArrowClockwise}
+                onClick={onRetry}
+                disabled={running}
+              >
+                {launchFailed ? "Open studio" : "Try again"}
+              </Button>
+              {!launchFailed && !offline ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  onClick={onStartFresh}
+                  disabled={running}
+                >
+                  Start fresh
+                </Button>
+              ) : null}
+            </div>
+
+            {offline ? (
+              <p className="text-[11px] text-[var(--color-faint)]">
+                Check Wi‑Fi or Ethernet, then tap Try again.
+              </p>
+            ) : !launchFailed ? (
+              <p className="text-[11px] text-[var(--color-faint)]">
+                “Start fresh” clears the incomplete install and begins again.
+                Downloaded voice models are kept.
+              </p>
+            ) : null}
+          </div>
+        )}
+
+        <p className="mt-10 text-[11px] text-[var(--color-faint)]">
+          by <span className="text-[var(--color-muted)]">@fabwaseem</span>
+        </p>
       </div>
     </div>
   );
