@@ -13,9 +13,9 @@ import { Button } from "@/components/ui/button";
 
 const PHASE_COPY: Record<string, string> = {
   start: "Getting started…",
-  hostpy: "Checking your computer…",
-  uv: "Installing helper tools…",
-  python: "Installing Python…",
+  hostpy: "Installing tools…",
+  uv: "Installing tools…",
+  python: "Installing Python for Sonora…",
   venv: "Creating your studio workspace…",
   torch: "Installing the AI engine…",
   deps: "Installing packages…",
@@ -83,7 +83,7 @@ const INTRO: Record<
       {
         icon: HardDrives,
         label: "Prepare this computer",
-        detail: "Installs the tools Sonora uses to create voices.",
+        detail: "Installs Sonora’s tools (no global Python needed).",
       },
       {
         icon: DownloadSimple,

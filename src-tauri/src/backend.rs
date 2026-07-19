@@ -318,9 +318,41 @@ pub async fn run_setup(app: AppHandle, reset: Option<bool>) -> Result<(), String
     let host = app.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = Command::new(sys_python()?);
+        let emit = |phase: &str, percent: u32, message: &str| {
+            let _ = host.emit(
+                "setup://progress",
+                SetupEvent {
+                    r#type: "progress".into(),
+                    phase: Some(phase.into()),
+                    percent: Some(percent),
+                    message: Some(message.into()),
+                },
+            );
+        };
+
+        emit("uv", 2, "Looking for uv…");
+        let uv = ensure_uv(|msg| emit("uv", 4, msg))?;
+        emit(
+            "uv",
+            8,
+            "uv ready — starting setup with managed Python 3.12",
+        );
+
+        // App-local Python + cache (same layout desktop_setup.py expects).
+        let tools_python = runtime.join("tools").join("python");
+        let uv_cache = runtime
+            .parent()
+            .map(|p| p.join(".uv-cache"))
+            .unwrap_or_else(|| runtime.join(".uv-cache"));
+        let _ = std::fs::create_dir_all(&tools_python);
+        let _ = std::fs::create_dir_all(&uv_cache);
+
+        let mut cmd = Command::new(&uv);
         configure_command(&mut cmd);
-        cmd.arg("-u")
+        cmd.arg("run")
+            .arg("--python")
+            .arg("3.12")
+            .arg("--no-project")
             .arg(&script)
             .arg("--runtime")
             .arg(&runtime);
@@ -331,6 +363,9 @@ pub async fn run_setup(app: AppHandle, reset: Option<bool>) -> Result<(), String
         let _ = std::fs::create_dir_all(&models);
         let mut child = cmd
             .env("PYTHONUNBUFFERED", "1")
+            .env("UV_CACHE_DIR", &uv_cache)
+            .env("UV_PYTHON_INSTALL_DIR", &tools_python)
+            .env("UV_LINK_MODE", "copy")
             .env("HF_HOME", &models)
             .env("HUGGINGFACE_HUB_CACHE", models.join("hub"))
             .env("HF_HUB_DISABLE_SYMLINKS", "1")
@@ -424,22 +459,107 @@ pub async fn run_setup(app: AppHandle, reset: Option<bool>) -> Result<(), String
     .map_err(|e| format!("join: {e}"))?
 }
 
-fn sys_python() -> Result<PathBuf, String> {
-    let candidates: &[&str] = if cfg!(windows) {
-        &["python", "python3", "py"]
+/// Find or install `uv` — winget first. Never requires a global Python.
+fn ensure_uv<F>(mut on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(&str),
+{
+    if let Some(p) = find_uv() {
+        return Ok(p);
+    }
+
+    on_progress("uv not found — installing with winget…");
+    if try_winget_install_uv() {
+        if let Some(p) = find_uv() {
+            return Ok(p);
+        }
+        on_progress("winget finished but uv not on PATH yet — trying standalone installer…");
     } else {
-        &["python3", "python"]
-    };
-    for name in candidates {
-        if let Ok(path) = which_program(name) {
-            return Ok(path);
+        on_progress("winget unavailable or failed — trying standalone installer…");
+    }
+
+    if try_standalone_install_uv()? {
+        if let Some(p) = find_uv() {
+            return Ok(p);
         }
     }
+
     Err(
-        "No Python found on PATH. Install Python 3.12, or re-run setup — \
-         winget can install it automatically."
+        "Could not install uv. On Windows run: winget install -e --id astral-sh.uv \
+         then retry setup. No global Python is required."
             .into(),
     )
+}
+
+fn find_uv() -> Option<PathBuf> {
+    if let Ok(p) = which_program("uv") {
+        return Some(p);
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        candidates.push(
+            local
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join("uv.exe"),
+        );
+        candidates.push(local.join("Programs").join("uv").join("uv.exe"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        let home = PathBuf::from(home);
+        candidates.push(home.join(".local").join("bin").join("uv.exe"));
+        candidates.push(home.join(".cargo").join("bin").join("uv.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn try_winget_install_uv() -> bool {
+    let Ok(winget) = which_program("winget") else {
+        return false;
+    };
+    let mut cmd = Command::new(winget);
+    configure_command(&mut cmd);
+    cmd.args([
+        "install",
+        "-e",
+        "--id",
+        "astral-sh.uv",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--disable-interactivity",
+    ]);
+    match cmd.status() {
+        Ok(status) => status.success(),
+        Err(_) => false,
+    }
+}
+
+fn try_standalone_install_uv() -> Result<bool, String> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+    let dest = PathBuf::from(local).join("Programs").join("uv");
+    let _ = std::fs::create_dir_all(&dest);
+
+    let ps = which_program("powershell")
+        .or_else(|_| which_program("pwsh"))
+        .map_err(|_| "PowerShell not found for uv install".to_string())?;
+
+    let mut cmd = Command::new(ps);
+    configure_command(&mut cmd);
+    cmd.env("UV_INSTALL_DIR", &dest)
+        .env("UV_NO_MODIFY_PATH", "1")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "irm https://astral.sh/uv/install.ps1 | iex",
+        ]);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("uv standalone install failed: {e}"))?;
+    Ok(status.success() && dest.join("uv.exe").is_file())
 }
 
 fn which_program(name: &str) -> Result<PathBuf, ()> {

@@ -6,8 +6,8 @@ Windows desktop app by [@fabwaseem](https://github.com/fabwaseem) — **Tauri 2*
 
 - Native chrome + studio UI (TTS, player, custom voices, engines)
 - **First-run setup** streams live progress while it:
-  1. Ensures host Python (winget if missing)
-  2. Installs **uv** + managed **CPython 3.12**
+  1. Installs **uv** via winget (no global Python needed)
+  2. Uses uv to install a managed **CPython 3.12** into the app folder
   3. Creates `runtime/backend/venv` and a GPU-aware PyTorch wheel
   4. Installs backend requirements
   5. Downloads **Kokoro-82M** (~350 MB) as the default engine
@@ -17,12 +17,12 @@ The backend is vendored under `runtime/` and packaged into the installer.
 
 ## Requirements
 
-- Windows 10/11
+- Windows 10/11 (winget available for first-run setup)
 - Node.js 20+ / pnpm (to build the Tauri UI)
 - Rust toolchain (for `tauri dev` / `tauri build`)
 - NVIDIA driver recommended (CPU works, slower)
 
-Host Python is only needed to bootstrap setup; the app itself runs on uv-managed 3.12.
+No global Python install is required — setup installs uv, then a private Python 3.12 for Sonora only.
 
 ## Develop
 

@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """First-run installer for Sonora.
 
-Bootstrap (host) Python is only used to run this script and fetch ``uv``.
-The app venv is always built with a **uv-managed** CPython 3.12 so installs
-are not tied to whatever the user happens to have on PATH.
+No global Python install. Flow:
+
+1. Ensure ``uv`` is on the machine (winget ``astral-sh.uv``, else official installer)
+2. ``uv python install 3.12`` into the app tools dir
+3. Create the app venv with that managed interpreter
+4. Install torch + deps + default voice model
+
+The Tauri shell launches this script via ``uv run --python 3.12`` so a brand-new
+PC never needs Python on PATH.
 
 Emits one NDJSON object per line on stdout for the Tauri UI.
 
 Usage:
-  python scripts/desktop_setup.py --runtime <dir> [--skip-model] [--deps-only] [--reset]
+  uv run --python 3.12 --no-project scripts/desktop_setup.py --runtime <dir> [...]
 """
 
 from __future__ import annotations
@@ -28,7 +34,6 @@ PINNED_PYTHON = "3.12"
 # Human-friendly labels for heartbeat / progress (UI may also map these).
 PHASE_LABELS = {
     "start": "getting started",
-    "hostpy": "checking Python",
     "uv": "installing tools",
     "python": "installing Python",
     "venv": "creating workspace",
@@ -263,211 +268,150 @@ def tools_dir(runtime: Path) -> Path:
     return runtime / "tools" / "bin"
 
 
-def uv_bin(runtime: Path) -> Path:
+# ---------------------------------------------------------------------------
+# uv (winget first) + managed CPython 3.12 + venv — no global Python
+# ---------------------------------------------------------------------------
+
+
+def _uv_probe_paths() -> list[Path]:
+    """Common places winget / the official installer drop ``uv.exe``."""
+    local = os.environ.get("LOCALAPPDATA", "")
+    home = Path.home()
     name = "uv.exe" if os.name == "nt" else "uv"
-    local = tools_dir(runtime) / name
-    if local.is_file():
-        return local
+    return [
+        Path(local) / "Microsoft" / "WinGet" / "Links" / name,
+        Path(local) / "Programs" / "uv" / name,
+        home / ".local" / "bin" / name,
+        home / ".cargo" / "bin" / name,
+    ]
+
+
+def find_uv(runtime: Path | None = None) -> Path | None:
+    if runtime is not None:
+        local = tools_dir(runtime) / ("uv.exe" if os.name == "nt" else "uv")
+        if local.is_file():
+            return local
     found = which("uv")
-    return Path(found) if found else local
-
-
-# ---------------------------------------------------------------------------
-# Host Python (bootstrap only) - winget if missing
-# ---------------------------------------------------------------------------
-
-
-def find_host_python() -> str | None:
-    """Any usable interpreter to run this bootstrap / install uv."""
-    if getattr(sys, "executable", None) and Path(sys.executable).is_file():
-        return sys.executable
-    for candidate in ("python", "python3"):
-        hit = which(candidate)
-        if hit:
-            return hit
-    py = which("py")
-    if py:
-        try:
-            out = subprocess.run(
-                [py, "-3.12", "-c", "import sys; print(sys.executable)"],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if out.returncode == 0 and out.stdout.strip():
-                return out.stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
+    if found:
+        return Path(found)
+    for candidate in _uv_probe_paths():
+        if candidate.is_file():
+            return candidate
     return None
 
 
-def ensure_host_python() -> str:
-    existing = find_host_python()
-    if existing:
-        emit(
-            type="progress",
-            phase="hostpy",
-            percent=4,
-            message=f"Host Python found: {existing}",
-        )
-        return existing
-
-    emit(
-        type="progress",
-        phase="hostpy",
-        percent=2,
-        message="No Python on PATH - installing Python 3.12 via winget...",
-    )
+def _install_uv_winget() -> bool:
     winget = which("winget")
     if not winget:
-        emit(
-            type="error",
-            message=(
-                "Python is not installed and winget was not found. "
-                "Install Python 3.12 from https://www.python.org/downloads/ "
-                "and re-run setup."
-            ),
-        )
-        sys.exit(1)
-
+        return False
+    emit(
+        type="progress",
+        phase="uv",
+        percent=4,
+        message="Installing uv with winget (no global Python needed)…",
+    )
     cmd = [
         winget,
         "install",
         "-e",
         "--id",
-        "Python.Python.3.12",
+        "astral-sh.uv",
         "--accept-package-agreements",
         "--accept-source-agreements",
         "--disable-interactivity",
     ]
-    if run(cmd).returncode != 0:
-        emit(type="error", message="winget failed to install Python 3.12")
-        sys.exit(1)
+    return run(cmd).returncode == 0
 
-    # winget often updates PATH only for new shells - probe common locations.
-    candidates = [
-        Path(os.environ.get("LOCALAPPDATA", ""))
-        / "Programs"
-        / "Python"
-        / "Python312"
-        / "python.exe",
-        Path(r"C:\Program Files\Python312\python.exe"),
-        Path(os.environ.get("LOCALAPPDATA", ""))
-        / "Programs"
-        / "Python"
-        / "Python3.12"
-        / "python.exe",
-    ]
-    for c in candidates:
-        if c.is_file():
-            emit(
-                type="progress",
-                phase="hostpy",
-                percent=4,
-                message=f"Host Python installed: {c}",
-            )
-            return str(c)
 
-    again = find_host_python()
-    if again:
+def _install_uv_standalone(dest: Path) -> Path | None:
+    dest.mkdir(parents=True, exist_ok=True)
+    emit(
+        type="progress",
+        phase="uv",
+        percent=5,
+        message="Installing uv into app tools…",
+    )
+    if os.name == "nt":
+        ps = which("powershell") or which("pwsh")
+        if not ps:
+            return None
+        env = os.environ.copy()
+        env["UV_INSTALL_DIR"] = str(dest)
+        env["UV_NO_MODIFY_PATH"] = "1"
+        proc = run(
+            [
+                ps,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "irm https://astral.sh/uv/install.ps1 | iex",
+            ],
+            env=env,
+        )
+        pinned = dest / "uv.exe"
+        if proc.returncode == 0 and pinned.is_file():
+            return pinned
+        return None
+
+    # Non-Windows: curl the official installer into dest.
+    sh = which("curl") or which("wget")
+    if not sh:
+        return None
+    # Prefer astral install script when curl is available.
+    bash = which("bash") or which("sh")
+    if not bash:
+        return None
+    env = os.environ.copy()
+    env["UV_INSTALL_DIR"] = str(dest)
+    env["UV_NO_MODIFY_PATH"] = "1"
+    proc = run(
+        [bash, "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"],
+        env=env,
+    )
+    pinned = dest / "uv"
+    if proc.returncode == 0 and pinned.is_file():
+        return pinned
+    return None
+
+
+def ensure_uv(runtime: Path) -> Path:
+    """Install uv if needed — winget first, never a global Python."""
+    existing = find_uv(runtime)
+    if existing is not None:
+        emit(type="progress", phase="uv", percent=8, message=f"uv ready: {existing}")
+        return existing
+
+    emit(type="progress", phase="uv", percent=3, message="uv not found — installing…")
+
+    if os.name == "nt" and _install_uv_winget():
+        again = find_uv(runtime)
+        if again is not None:
+            emit(type="progress", phase="uv", percent=8, message=f"uv installed via winget: {again}")
+            return again
+        emit(type="info", message="winget reported success but uv is not on PATH yet — trying standalone…")
+
+    pinned = _install_uv_standalone(tools_dir(runtime))
+    if pinned is not None:
+        emit(type="progress", phase="uv", percent=8, message=f"uv installed: {pinned}")
+        return pinned
+
+    again = find_uv(runtime)
+    if again is not None:
+        emit(type="progress", phase="uv", percent=8, message=f"uv ready: {again}")
         return again
 
     emit(
         type="error",
         message=(
-            "Python 3.12 was installed but is not on PATH yet. "
-            "Close and reopen Sonora, then retry setup."
+            "Could not install uv. On Windows, install it with "
+            "`winget install -e --id astral-sh.uv`, then retry setup."
         ),
     )
     sys.exit(1)
 
 
-# ---------------------------------------------------------------------------
-# uv + managed CPython 3.12 + venv
-# ---------------------------------------------------------------------------
-
-
-_UV_MODULE_TARGET: Path | None = None
-
-
-def ensure_uv(runtime: Path, host_python: str) -> Path:
-    global _UV_MODULE_TARGET
-    existing = uv_bin(runtime)
-    if existing.is_file() and str(existing) != "__python_module_uv__":
-        emit(type="progress", phase="uv", percent=8, message=f"uv ready: {existing}")
-        return existing
-    found = which("uv")
-    if found:
-        emit(type="progress", phase="uv", percent=8, message=f"uv on PATH: {found}")
-        return Path(found)
-
-    dest = tools_dir(runtime)
-    dest.mkdir(parents=True, exist_ok=True)
-    emit(type="progress", phase="uv", percent=6, message="Installing uv into app tools...")
-
-    # Prefer the official standalone installer (no global mutation).
-    if os.name == "nt":
-        ps = which("powershell") or which("pwsh")
-        if ps:
-            env = os.environ.copy()
-            env["UV_INSTALL_DIR"] = str(dest)
-            env["UV_NO_MODIFY_PATH"] = "1"
-            proc = run(
-                [
-                    ps,
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    "irm https://astral.sh/uv/install.ps1 | iex",
-                ],
-                env=env,
-            )
-            pinned = dest / "uv.exe"
-            if proc.returncode == 0 and pinned.is_file():
-                emit(type="progress", phase="uv", percent=8, message=f"uv installed: {pinned}")
-                return pinned
-
-    # Fallback: pip-install uv for `python -m uv`.
-    emit(type="info", message="Standalone uv install failed - trying pip...")
-    pip_target = runtime / "tools" / "py-uv"
-    pip_target.mkdir(parents=True, exist_ok=True)
-    proc = run(
-        [
-            host_python,
-            "-m",
-            "pip",
-            "install",
-            "--upgrade",
-            "uv",
-            "--target",
-            str(pip_target),
-        ]
-    )
-    if proc.returncode == 0:
-        check = subprocess.run(
-            [host_python, "-c", "import uv; print('ok')"],
-            capture_output=True,
-            text=True,
-            env={
-                **os.environ,
-                "PYTHONPATH": str(pip_target)
-                + os.pathsep
-                + os.environ.get("PYTHONPATH", ""),
-            },
-        )
-        if check.returncode == 0:
-            _UV_MODULE_TARGET = pip_target
-            emit(type="progress", phase="uv", percent=8, message="uv available via python -m uv")
-            return Path("__python_module_uv__")
-
-    emit(type="error", message="Could not install uv")
-    sys.exit(1)
-
-
-def uv_cmd(uv: Path, host_python: str, *args: str) -> list[str]:
-    if str(uv) == "__python_module_uv__":
-        return [host_python, "-m", "uv", *args]
+def uv_cmd(uv: Path, *args: str) -> list[str]:
     return [str(uv), *args]
 
 
@@ -481,23 +425,19 @@ def uv_env(runtime: Path) -> dict[str, str]:
     # Windows + multi-volume (or AV locks) make hardlinks flaky ("Failed to
     # install: propcache-....whl"). Copy mode is slower but reliable.
     env["UV_LINK_MODE"] = "copy"
-    if _UV_MODULE_TARGET is not None:
-        env["PYTHONPATH"] = (
-            str(_UV_MODULE_TARGET) + os.pathsep + env.get("PYTHONPATH", "")
-        )
     return env
 
 
-def ensure_managed_python(uv: Path, host_python: str, runtime: Path) -> None:
+def ensure_managed_python(uv: Path, runtime: Path) -> None:
     emit(
         type="progress",
         phase="python",
         percent=10,
-        message=f"Ensuring managed CPython {PINNED_PYTHON} via uv...",
+        message=f"Installing Python {PINNED_PYTHON} with uv (app-local, not global)…",
     )
     env = uv_env(runtime)
     proc = run(
-        uv_cmd(uv, host_python, "python", "install", PINNED_PYTHON),
+        uv_cmd(uv, "python", "install", PINNED_PYTHON),
         env=env,
     )
     if proc.returncode != 0:
@@ -507,11 +447,11 @@ def ensure_managed_python(uv: Path, host_python: str, runtime: Path) -> None:
         type="progress",
         phase="python",
         percent=14,
-        message=f"Managed Python {PINNED_PYTHON} ready",
+        message=f"Python {PINNED_PYTHON} ready",
     )
 
 
-def ensure_venv(uv: Path, host_python: str, runtime: Path) -> Path:
+def ensure_venv(uv: Path, runtime: Path) -> Path:
     py = venv_python(runtime)
     vd = venv_dir(runtime)
     if py.is_file():
@@ -527,18 +467,11 @@ def ensure_venv(uv: Path, host_python: str, runtime: Path) -> Path:
         type="progress",
         phase="venv",
         percent=15,
-        message=f"Creating app venv with Python {PINNED_PYTHON}...",
+        message=f"Creating app workspace with Python {PINNED_PYTHON}…",
     )
     env = uv_env(runtime)
     proc = run(
-        uv_cmd(
-            uv,
-            host_python,
-            "venv",
-            "--python",
-            PINNED_PYTHON,
-            str(vd),
-        ),
+        uv_cmd(uv, "venv", "--python", PINNED_PYTHON, str(vd)),
         env=env,
     )
     if proc.returncode != 0 or not py.is_file():
@@ -567,7 +500,7 @@ def detect_cuda_index(runtime: Path) -> str | None:
     return envdetect.torch_index_url(tag) if tag else None
 
 
-def install_torch(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
+def install_torch(uv: Path, runtime: Path, py: Path) -> None:
     emit(
         type="progress",
         phase="torch",
@@ -588,7 +521,7 @@ def install_torch(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
         extra += ["--index-url", index]
         emit(type="info", message=f"Using torch index {index}")
     code, recent = run_streaming(
-        uv_cmd(uv, host_python, "pip", "install", *extra),
+        uv_cmd(uv, "pip", "install", *extra),
         env=env,
         phase="torch",
         percent_start=22,
@@ -603,13 +536,12 @@ def install_torch(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
     emit(type="progress", phase="torch", percent=48, message="PyTorch installed")
 
 
-def install_backend_deps(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
+def install_backend_deps(uv: Path, runtime: Path, py: Path) -> None:
     emit(type="progress", phase="deps", percent=52, message="Installing packages…")
     req = runtime / "backend" / "requirements.txt"
     env = uv_env(runtime)
     base_cmd = uv_cmd(
         uv,
-        host_python,
         "pip",
         "install",
         "--python",
@@ -640,7 +572,7 @@ def install_backend_deps(uv: Path, host_python: str, runtime: Path, py: Path) ->
         # "Metadata field Name not found" / random Failed to install: *.whl
         cache_dir = runtime.parent / ".uv-cache"
         emit(type="info", message=f"Cleaning uv cache at {cache_dir}...")
-        run(uv_cmd(uv, host_python, "cache", "clean"), env=env)
+        run(uv_cmd(uv, "cache", "clean"), env=env)
         code, recent = run_streaming(
             base_cmd,
             env=env,
@@ -660,8 +592,8 @@ def install_backend_deps(uv: Path, host_python: str, runtime: Path, py: Path) ->
         emit(type="error", message=f"Failed to install backend requirements: {detail}")
         sys.exit(1)
     emit(type="progress", phase="deps", percent=70, message="Backend dependencies installed")
-    repair_corrupted_packages(uv, host_python, runtime, py)
-    install_kokoro_runtime_deps(uv, host_python, runtime, py)
+    repair_corrupted_packages(uv, runtime, py)
+    install_kokoro_runtime_deps(uv, runtime, py)
 
 
 def _site_packages(py: Path) -> Path:
@@ -678,7 +610,7 @@ def _site_packages(py: Path) -> Path:
     return lib / "site-packages"
 
 
-def repair_corrupted_packages(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
+def repair_corrupted_packages(uv: Path, runtime: Path, py: Path) -> None:
     """Reinstall packages whose .py files were zeroed (Windows copy/AV flake)."""
     emit(type="progress", phase="deps", percent=71, message="Checking package integrity...")
     site = _site_packages(py)
@@ -719,7 +651,6 @@ def repair_corrupted_packages(uv: Path, host_python: str, runtime: Path, py: Pat
         code, recent = run_streaming(
             uv_cmd(
                 uv,
-                host_python,
                 "pip",
                 "install",
                 "--python",
@@ -755,7 +686,7 @@ SPACY_EN_WHEEL = (
 )
 
 
-def install_kokoro_runtime_deps(uv: Path, host_python: str, runtime: Path, py: Path) -> None:
+def install_kokoro_runtime_deps(uv: Path, runtime: Path, py: Path) -> None:
     """Ensure Kokoro can actually run (spaCy EN model + import check)."""
     emit(
         type="progress",
@@ -775,7 +706,6 @@ def install_kokoro_runtime_deps(uv: Path, host_python: str, runtime: Path, py: P
         code, recent = run_streaming(
             uv_cmd(
                 uv,
-                host_python,
                 "pip",
                 "install",
                 "--python",
@@ -987,12 +917,11 @@ def main() -> int:
     emit(type="progress", phase="start", percent=2, message="Setting up Sonora…")
     emit(type="info", message=f"Runtime: {runtime}")
 
-    host_py = ensure_host_python()
-    uv = ensure_uv(runtime, host_py)
-    ensure_managed_python(uv, host_py, runtime)
-    py = ensure_venv(uv, host_py, runtime)
-    install_torch(uv, host_py, runtime, py)
-    install_backend_deps(uv, host_py, runtime, py)
+    uv = ensure_uv(runtime)
+    ensure_managed_python(uv, runtime)
+    py = ensure_venv(uv, runtime)
+    install_torch(uv, runtime, py)
+    install_backend_deps(uv, runtime, py)
 
     if args.deps_only:
         write_marker(runtime, py, full=False)
