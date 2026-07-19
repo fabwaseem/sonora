@@ -1,6 +1,6 @@
 [package]
 name = "sonora"
-version = "0.3.3"
+version = "1.0.0"
 description = "Sonora — local multi-engine TTS studio"
 authors = ["fabwaseem"]
 edition = "2021"

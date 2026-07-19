@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Sonora",
-  "version": "0.3.3",
+  "version": "1.0.0",
   "identifier": "com.fabwaseem.sonora",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -29,7 +29,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "createUpdaterArtifacts": true,
     "publisher": "fabwaseem",
     "shortDescription": "Local multi-engine text-to-speech studio",
