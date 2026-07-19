@@ -19,6 +19,7 @@ pub fn run() {
             backend::stop_backend,
             backend::open_models_folder,
             backend::open_downloads_folder,
+            backend::save_download_file,
             backend::download_model,
         ])
         .on_window_event(|window, event| {

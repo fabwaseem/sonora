@@ -63,6 +63,13 @@ class SynthesisCancelled(BackendError):
     http_status = 499
 
 
+class TranscriptionCancelled(BackendError):
+    """Client aborted an in-flight transcription."""
+
+    code = "transcription_cancelled"
+    http_status = 499
+
+
 class EngineStreamingNotSupported(BackendError):
     """Raised when a streaming request targets an engine that doesn't
     support chunked streaming (e.g. VibeVoice, Chatterbox in this version).

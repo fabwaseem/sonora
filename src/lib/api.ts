@@ -29,6 +29,12 @@ export const api = {
   stopBackend: () => invoke<void>("stop_backend"),
   openModelsFolder: () => invoke<void>("open_models_folder"),
   openDownloadsFolder: () => invoke<void>("open_downloads_folder"),
+  /** Write a file into the user Downloads folder. Returns the absolute path. */
+  saveDownloadFile: (filename: string, contents: Uint8Array | number[]) =>
+    invoke<string>("save_download_file", {
+      filename,
+      contents: Array.from(contents),
+    }),
   downloadModel: (engine: string) => invoke<void>("download_model", { engine }),
   onSetupProgress: async (cb: (e: SetupEvent) => void): Promise<UnlistenFn> =>
     listen<SetupEvent>("setup://progress", (ev) => cb(ev.payload)),

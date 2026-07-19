@@ -1,7 +1,8 @@
-import { SpeakerHigh } from "@phosphor-icons/react";
+import { ClosedCaptioning, SpeakerHigh } from "@phosphor-icons/react";
 import { AudioTransportBar } from "@/components/AudioTransportBar";
 import { AudioVisualizer } from "@/components/AudioVisualizer";
 import { IdleBlobs } from "@/components/IdleBlobs";
+import { Button } from "@/components/ui/button";
 import type { WavPlayer } from "@/lib/audio";
 import type { RepeatMode } from "@/lib/playbackPrefs";
 import type { GenerationTake } from "@/lib/takes";
@@ -32,6 +33,7 @@ interface PlayerScreenProps {
   onToggleMute: () => void;
   onSave: () => void;
   onGoGenerate: () => void;
+  onTranscribe?: () => void;
 }
 
 export function PlayerScreen({
@@ -53,6 +55,7 @@ export function PlayerScreen({
   onToggleMute,
   onSave,
   onGoGenerate,
+  onTranscribe,
 }: PlayerScreenProps) {
   if (!hasTakes) {
     return (
@@ -116,16 +119,29 @@ export function PlayerScreen({
           )}
         />
 
-        <div className="absolute inset-x-0 top-0 z-10 p-5">
-          <div className="text-[11px] font-medium uppercase tracking-[0.16em] text-[var(--color-faint)]">
-            Now playing
+        <div className="absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-3 p-5">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium uppercase tracking-[0.16em] text-[var(--color-faint)]">
+              Now playing
+            </div>
+            <div className="mt-1.5 truncate text-[22px] font-semibold tracking-tight text-[var(--color-fg)]">
+              {take.voiceName}
+            </div>
+            <p className="mt-1.5 line-clamp-2 max-w-2xl text-[13px] leading-relaxed text-[var(--color-muted)]">
+              {take.text}
+            </p>
           </div>
-          <div className="mt-1.5 truncate text-[22px] font-semibold tracking-tight text-[var(--color-fg)]">
-            {take.voiceName}
-          </div>
-          <p className="mt-1.5 line-clamp-2 max-w-2xl text-[13px] leading-relaxed text-[var(--color-muted)]">
-            {take.text}
-          </p>
+          {onTranscribe ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
+              icon={ClosedCaptioning}
+              onClick={onTranscribe}
+            >
+              Transcribe
+            </Button>
+          ) : null}
         </div>
       </div>
 

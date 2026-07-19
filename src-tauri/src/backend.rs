@@ -789,6 +789,19 @@ pub fn open_downloads_folder() -> Result<(), String> {
     open_path_in_file_manager(&downloads)
 }
 
+/// Write bytes into the user Downloads folder (Tauri WebView downloads are flaky).
+#[tauri::command]
+pub fn save_download_file(filename: String, contents: Vec<u8>) -> Result<String, String> {
+    let downloads = downloads_dir()?;
+    std::fs::create_dir_all(&downloads).map_err(|e| format!("create Downloads: {e}"))?;
+    let safe = Path::new(&filename)
+        .file_name()
+        .ok_or_else(|| "invalid filename".to_string())?;
+    let path = downloads.join(safe);
+    std::fs::write(&path, &contents).map_err(|e| format!("write file: {e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 fn downloads_dir() -> Result<PathBuf, String> {
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         return Ok(PathBuf::from(home).join("Downloads"));

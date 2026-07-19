@@ -9,7 +9,7 @@
       "upload": 1
     },
     "with_sample": 50,
-    "with_avatar": 13
+    "with_avatar": 81
   },
   "theme": {
     "bg": "#000000",
@@ -60,7 +60,7 @@
       "audio_path": "runtime/backend/voices/en_Amy.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Amy.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -75,7 +75,7 @@
       "audio_path": "runtime/backend/voices/en_Annie.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Annie.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -90,7 +90,7 @@
       "audio_path": "runtime/backend/voices/en_Annise.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Annise.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -105,7 +105,7 @@
       "audio_path": "runtime/backend/voices/en_Christine.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Christine.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -120,7 +120,7 @@
       "audio_path": "runtime/backend/voices/en_Clark.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Clark.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -135,7 +135,7 @@
       "audio_path": "runtime/backend/voices/en_Cori.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Cori.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -150,7 +150,7 @@
       "audio_path": "runtime/backend/voices/en_David.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_David.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -165,7 +165,7 @@
       "audio_path": "runtime/backend/voices/en_Donald.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Donald.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -180,7 +180,7 @@
       "audio_path": "runtime/backend/voices/en_Emily.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Emily.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -195,7 +195,7 @@
       "audio_path": "runtime/backend/voices/en_George.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_George.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -345,7 +345,7 @@
       "audio_path": "runtime/backend/voices/en_Maria.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Maria.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -360,7 +360,7 @@
       "audio_path": "runtime/backend/voices/en_Mark.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Mark.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -375,7 +375,7 @@
       "audio_path": "runtime/backend/voices/en_Mike.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Mike.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -390,7 +390,7 @@
       "audio_path": "runtime/backend/voices/en_Peter.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Peter.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -405,7 +405,7 @@
       "audio_path": "runtime/backend/voices/en_Phil.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Phil.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -420,7 +420,7 @@
       "audio_path": "runtime/backend/voices/en_Robert.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Robert.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -435,7 +435,7 @@
       "audio_path": "runtime/backend/voices/en_Ruth.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Ruth.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -450,7 +450,7 @@
       "audio_path": "runtime/backend/voices/en_Simon.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Simon.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -465,7 +465,7 @@
       "audio_path": "runtime/backend/voices/en_Steve.mp3",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/library/en_Steve.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     },
     {
@@ -495,7 +495,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_alloy.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_alloy.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -510,7 +510,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_aoede.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_aoede.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -525,7 +525,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_bella.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_bella.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -540,7 +540,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_jessica.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_jessica.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -555,7 +555,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_kore.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_kore.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -570,7 +570,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_nicole.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_nicole.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -585,7 +585,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_nova.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_nova.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -600,7 +600,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_river.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_river.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -615,7 +615,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_sarah.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_sarah.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -630,7 +630,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/af_sky.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/af_sky.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -660,7 +660,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/am_echo.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/am_echo.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -675,7 +675,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/am_eric.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/am_eric.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -690,7 +690,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/am_fenrir.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/am_fenrir.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -705,7 +705,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/am_liam.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/am_liam.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -720,7 +720,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/am_michael.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/am_michael.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -735,7 +735,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/am_onyx.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/am_onyx.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -750,7 +750,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/am_puck.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/am_puck.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -765,7 +765,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/am_santa.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/am_santa.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -780,7 +780,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/bf_alice.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/bf_alice.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -795,7 +795,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/bf_emma.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/bf_emma.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -810,7 +810,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/bf_isabella.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/bf_isabella.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -825,7 +825,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/bf_lily.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/bf_lily.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -840,7 +840,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/bm_daniel.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/bm_daniel.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -855,7 +855,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/bm_fable.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/bm_fable.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -870,7 +870,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/bm_george.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/bm_george.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -885,7 +885,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/bm_lewis.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/bm_lewis.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -900,7 +900,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/jf_alpha.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/jf_alpha.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -915,7 +915,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/jf_gongitsune.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/jf_gongitsune.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -930,7 +930,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/jf_nezumi.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/jf_nezumi.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -945,7 +945,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/jf_tebukuro.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/jf_tebukuro.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -960,7 +960,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/jm_kumo.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/jm_kumo.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -975,7 +975,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/zf_xiaobei.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/zf_xiaobei.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -990,7 +990,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/zf_xiaoni.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/zf_xiaoni.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1005,7 +1005,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/zf_xiaoxiao.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/zf_xiaoxiao.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1020,7 +1020,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/zf_xiaoyi.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/zf_xiaoyi.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1035,7 +1035,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/zm_yunjian.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/zm_yunjian.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1050,7 +1050,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/zm_yunxi.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/zm_yunxi.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1065,7 +1065,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/zm_yunxia.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/zm_yunxia.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1080,7 +1080,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/kokoro/zm_yunyang.wav",
       "avatar_path": "runtime/backend/voice_avatars/kokoro/zm_yunyang.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1095,7 +1095,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Vivian.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Vivian.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1110,7 +1110,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Serena.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Serena.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1125,7 +1125,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Uncle_Fu.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Uncle_Fu.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1140,7 +1140,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Dylan.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Dylan.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1155,7 +1155,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Eric.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Eric.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1170,7 +1170,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Ryan.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Ryan.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1185,7 +1185,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Aiden.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Aiden.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1200,7 +1200,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Ono_Anna.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Ono_Anna.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1215,7 +1215,7 @@
       "audio_path": null,
       "sample_wav": "runtime/backend/voice_samples/qwen/Sohee.wav",
       "avatar_path": "runtime/backend/voice_avatars/qwen/Sohee.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": true
     },
     {
@@ -1230,7 +1230,7 @@
       "audio_path": "runtime/backend/uploads/user-recording-d39e68.wav",
       "sample_wav": null,
       "avatar_path": "runtime/backend/voice_avatars/upload/user-recording-d39e68.jpg",
-      "avatar_exists": false,
+      "avatar_exists": true,
       "sample_exists": false
     }
   ]

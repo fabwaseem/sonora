@@ -21,6 +21,7 @@ import { GenerateDock } from "@/components/GenerateDock";
 import { PlayerScreen } from "@/components/PlayerScreen";
 import { RecentTakesPanel } from "@/components/RecentTakesPanel";
 // import { SessionTakesBox } from "@/components/SessionTakesBox";
+import { SttScreen, type SttPendingTake } from "@/components/SttScreen";
 import { VoicesManagerScreen } from "@/components/VoicesManagerScreen";
 import { VoiceAvatar } from "@/components/VoiceAvatar";
 import { ToastHost, type ToastItem } from "@/components/ToastHost";
@@ -168,6 +169,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
   } | null>(null);
   const [voicePreviewId, setVoicePreviewId] = useState<string | null>(null);
   const [voicePreviewBusy, setVoicePreviewBusy] = useState<string | null>(null);
+  const [sttPendingTake, setSttPendingTake] = useState<SttPendingTake>(null);
   const voicePreviewRef = useRef<WavPlayer | null>(null);
   const playerRef = useRef(new WavPlayer());
   const audioBytesRef = useRef(new Map<string, ArrayBuffer>());
@@ -373,7 +375,11 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
     } else if (job.kind === "install") {
       setMeta(`${job.displayName} environment ready.`);
     } else if (job.kind === "download") {
-      setMeta(`${job.displayName} weights ready — you can Switch.`);
+      if (job.engineName === "whisper") {
+        setMeta(`${job.displayName} ready for speech to text.`);
+      } else {
+        setMeta(`${job.displayName} weights ready — you can Switch.`);
+      }
     }
   });
   jobsApiRef.current = jobsApi;
@@ -1011,7 +1017,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       label: "Speech to text",
       icon: Microphone,
       active: mode === "stt",
-      disabled: true,
+      onClick: () => setMode("stt"),
     },
     {
       id: "voices",
@@ -1210,6 +1216,23 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           </div>
         </aside>
 
+        {mode === "stt" ? (
+          <SttScreen
+            client={client}
+            pendingTake={sttPendingTake}
+            onConsumePendingTake={() => setSttPendingTake(null)}
+            onRequestWhisperDownload={() => {
+              setJobSheet({
+                kind: "download",
+                name: "whisper",
+                displayName: "Whisper large-v3-turbo",
+                autoStart: true,
+              });
+            }}
+            onToast={(t) => pushToast(t)}
+          />
+        ) : (
+          <>
         {/* —— Center editor —— */}
         <section className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
           {mode === "tts" ? (
@@ -1283,6 +1306,18 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 void downloadTakeById(playerTake.id);
               }}
               onGoGenerate={() => setMode("tts")}
+              onTranscribe={
+                playerTake && !playerTake.id.startsWith("session-")
+                  ? () => {
+                      setSttPendingTake({
+                        cacheHash: playerTake.id,
+                        label:
+                          playerTake.name || playerTake.voiceName || "Take",
+                      });
+                      setMode("stt");
+                    }
+                  : undefined
+              }
             />
           ) : mode === "voices" ? (
             <VoicesManagerScreen
@@ -1319,11 +1354,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
               }}
               onToast={(t) => pushToast(t)}
             />
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center text-[var(--color-faint)]">
-              Speech to text coming soon
-            </div>
-          )}
+          ) : null}
         </section>
 
         {/* —— Right: voices (TTS) or recent (Player) —— */}
@@ -1713,6 +1744,8 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           />
         ) : null} */}
         </div>
+          </>
+        )}
       </div>
 
       <GlobalTransportHost open={globalBarOpen && Boolean(nowPlayingTake)}>

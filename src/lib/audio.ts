@@ -315,8 +315,16 @@ export function downloadBlob(
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  a.rel = "noopener";
+  a.style.display = "none";
+  // WebView2 / Tauri often ignore clicks on detached anchors, and revoking
+  // the object URL synchronously can cancel the download before it starts.
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 1500);
 }
 
 /** Encode mono Float32 PCM (-1..1) to a 16-bit WAV Blob. */

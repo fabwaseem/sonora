@@ -12,12 +12,13 @@ import concurrent.futures
 import hashlib
 import logging
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..core.asr import AsrRequest
-from ..core.exceptions import BackendError
+from ..core.exceptions import BackendError, TranscriptionCancelled
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..core.asr import AsrEngine
@@ -59,10 +60,36 @@ class AsrService:
         self._max_upload_bytes = int(max_upload_mb) * 1024 * 1024
         self._max_duration_sec = float(max_duration_sec)
         self._timeout_s = timeout_s
+        self._cancel = threading.Event()
+        self._cancel_lock = threading.Lock()
+        self._active_jobs = 0
 
     @property
     def engine(self) -> "AsrEngine":
         return self._engine
+
+    def request_cancel(self) -> dict:
+        """Signal the current transcription (if any) to abort when possible."""
+        with self._cancel_lock:
+            if self._active_jobs <= 0:
+                return {"state": "idle", "cancelled": False}
+            self._cancel.set()
+            return {"state": "cancelling", "cancelled": True}
+
+    def _begin_job(self) -> None:
+        with self._cancel_lock:
+            self._active_jobs += 1
+            self._cancel.clear()
+
+    def _end_job(self) -> None:
+        with self._cancel_lock:
+            self._active_jobs = max(0, self._active_jobs - 1)
+            if self._active_jobs == 0:
+                self._cancel.clear()
+
+    def _raise_if_cancelled(self) -> None:
+        if self._cancel.is_set():
+            raise TranscriptionCancelled("Transcription cancelled")
 
     def status(self) -> dict[str, Any]:
         e = self._engine
@@ -110,6 +137,20 @@ class AsrService:
         language: str | None = None,
         timestamps: bool = False,
     ) -> TranscribeResult:
+        self._begin_job()
+        try:
+            return self._transcribe_file_body(
+                path, language=language, timestamps=timestamps
+            )
+        finally:
+            self._end_job()
+
+    def _transcribe_file_body(
+        self,
+        path: str,
+        language: str | None = None,
+        timestamps: bool = False,
+    ) -> TranscribeResult:
         p = Path(path)
         if p.suffix.lower() not in ALLOWED_EXT:
             raise BackendError(
@@ -121,8 +162,11 @@ class AsrService:
         try:
             size = p.stat().st_size
         except OSError as exc:
-            raise BackendError("audio file not readable", code="audio_invalid",
-                               http_status=400) from exc
+            raise BackendError(
+                "audio file not readable",
+                code="audio_invalid",
+                http_status=400,
+            ) from exc
         if size > self._max_upload_bytes:
             raise BackendError(
                 f"audio is {size / 1048576:.1f} MB; limit is "
@@ -137,17 +181,24 @@ class AsrService:
                 http_status=503,
             )
 
+        self._raise_if_cancelled()
+
         audio_bytes = p.read_bytes()
         key = self._cache_key(audio_bytes, language, timestamps)
         if self._cache is not None and self._cache.enabled:
             hit = self._cache.get(key)
             if hit is not None:
                 return TranscribeResult(
-                    text=hit["text"], language=hit["language"],
-                    duration_sec=hit["duration_sec"], inference_ms=hit["inference_ms"],
-                    cache_hash=key, cache_hit=True, segments=hit.get("segments", []),
+                    text=hit["text"],
+                    language=hit["language"],
+                    duration_sec=hit["duration_sec"],
+                    inference_ms=hit["inference_ms"],
+                    cache_hash=key,
+                    cache_hit=True,
+                    segments=hit.get("segments", []),
                 )
 
+        self._raise_if_cancelled()
         wav = self._decode(str(p))
         duration = len(wav) / float(_SAMPLE_RATE)
         if duration > self._max_duration_sec:
@@ -158,6 +209,7 @@ class AsrService:
             )
 
         if not self._engine.is_loaded():
+            self._raise_if_cancelled()
             self._engine.load()
 
         # Hand the engine a normalized 16 kHz mono WAV so it never has to know
@@ -167,13 +219,20 @@ class AsrService:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp_path = tmp.name
         try:
+            self._raise_if_cancelled()
             sf.write(tmp_path, wav, _SAMPLE_RATE)
-            req = AsrRequest(audio_path=tmp_path, language=language, timestamps=timestamps)
+            req = AsrRequest(
+                audio_path=tmp_path, language=language, timestamps=timestamps
+            )
             try:
-                res = self._gate.run(self._engine.transcribe, req, timeout=self._timeout_s)
+                res = self._gate.run(
+                    self._engine.transcribe, req, timeout=self._timeout_s
+                )
             except concurrent.futures.TimeoutError as exc:
                 raise BackendError(
-                    "transcription timed out", code="asr_timeout", http_status=504
+                    "transcription timed out",
+                    code="asr_timeout",
+                    http_status=504,
                 ) from exc
         finally:
             try:
@@ -181,17 +240,28 @@ class AsrService:
             except OSError:
                 pass
 
-        segments = [{"start": s.start, "end": s.end, "text": s.text} for s in res.segments]
+        # Drop late GPU output when the client cancelled mid-run.
+        self._raise_if_cancelled()
+
+        segments = [
+            {"start": s.start, "end": s.end, "text": s.text} for s in res.segments
+        ]
         payload = {
-            "text": res.text, "language": res.language,
-            "duration_sec": res.duration_sec, "inference_ms": res.inference_ms,
+            "text": res.text,
+            "language": res.language,
+            "duration_sec": res.duration_sec,
+            "inference_ms": res.inference_ms,
             "segments": segments,
         }
         if self._cache is not None and self._cache.enabled:
             self._cache.put(key, payload)
 
         return TranscribeResult(
-            text=res.text, language=res.language, duration_sec=res.duration_sec,
-            inference_ms=res.inference_ms, cache_hash=key, cache_hit=False,
+            text=res.text,
+            language=res.language,
+            duration_sec=res.duration_sec,
+            inference_ms=res.inference_ms,
+            cache_hash=key,
+            cache_hit=False,
             segments=segments,
         )

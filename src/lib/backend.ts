@@ -50,6 +50,34 @@ export interface EngineLanguage {
   name?: string;
 }
 
+export interface AsrSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface AsrStatus {
+  name: string;
+  model_id: string;
+  display_name: string;
+  description: string;
+  license: string;
+  model_url: string;
+  loaded: boolean;
+  downloaded: boolean;
+  languages: EngineLanguage[];
+}
+
+export interface AsrTranscribeResult {
+  text: string;
+  language: string;
+  durationSec: number;
+  inferenceMs: number;
+  cacheHash: string;
+  cacheHit: boolean;
+  segments: AsrSegment[];
+}
+
 export interface EngineInfo {
   name: string;
   display_name: string;
@@ -488,6 +516,99 @@ export function createBackend(baseUrl: string) {
       jsonOrThrow<{ state: string; cancelled: boolean }>(
         await fetch(`${api}/synthesize/cancel`, { method: "POST" }),
       ),
+
+    asrStatus: async (): Promise<AsrStatus> => {
+      const data = await jsonOrThrow<{
+        name: string;
+        model_id: string;
+        display_name?: string;
+        description?: string;
+        license?: string;
+        model_url?: string;
+        loaded: boolean;
+        downloaded: boolean;
+        languages?: EngineLanguage[];
+      }>(await fetch(`${api}/asr/status`));
+      return {
+        name: data.name,
+        model_id: data.model_id,
+        display_name: data.display_name ?? "Whisper",
+        description: data.description ?? "",
+        license: data.license ?? "",
+        model_url: data.model_url ?? "",
+        loaded: data.loaded,
+        downloaded: data.downloaded,
+        languages: data.languages ?? [],
+      };
+    },
+
+    cancelTranscribe: async () =>
+      jsonOrThrow<{ state: string; cancelled: boolean }>(
+        await fetch(`${api}/asr/transcribe/cancel`, { method: "POST" }),
+      ),
+
+    transcribe: async (options: {
+      file?: Blob;
+      filename?: string;
+      cacheHash?: string;
+      language?: string | null;
+      timestamps?: boolean;
+      signal?: AbortSignal;
+    }): Promise<AsrTranscribeResult> => {
+      const form = new FormData();
+      if (options.cacheHash) {
+        form.append("cache_hash", options.cacheHash);
+      } else if (options.file) {
+        form.append(
+          "file",
+          options.file,
+          options.filename ??
+            (options.file instanceof File ? options.file.name : "audio.wav"),
+        );
+      } else {
+        throw new BackendError("provide a file or cache hash", 400);
+      }
+      if (options.language) form.append("language", options.language);
+      form.append("timestamps", options.timestamps ? "true" : "false");
+
+      const res = await fetch(`${api}/asr/transcribe`, {
+        method: "POST",
+        body: form,
+        signal: options.signal,
+      });
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const body = (await res.json()) as { detail?: string };
+          if (body.detail) detail = body.detail;
+        } catch {
+          /* keep */
+        }
+        throw new BackendError(detail, res.status);
+      }
+      const data = (await res.json()) as {
+        text: string;
+        language: string;
+        duration_sec: number;
+        inference_ms: number;
+        cache_hash: string;
+        cache_hit?: boolean;
+        segments?: { start: number; end: number; text: string }[];
+      };
+      return {
+        text: data.text,
+        language: data.language,
+        durationSec: data.duration_sec,
+        inferenceMs: data.inference_ms,
+        cacheHash: data.cache_hash,
+        cacheHit: Boolean(data.cache_hit),
+        segments: (data.segments ?? []).map((s) => ({
+          start: s.start,
+          end: s.end,
+          text: s.text,
+        })),
+      };
+    },
 
     startDeleteWeights: async (name: string) =>
       jsonOrThrow<DeleteWeightsStatus>(
