@@ -72,6 +72,7 @@ def parse_model_selection(value: str) -> list[str]:
 
 def download_models(keys: list[str], models_dir: Path | str | None = None) -> None:
     """Download each selected engine's weights into the HF cache."""
+    # Configure BEFORE importing huggingface_hub so Windows copy-mode patches apply.
     from backend.core.hf_paths import configure_hf_cache
 
     cache_dir = Path(models_dir) if models_dir else _BACKEND_ROOT / "models"

@@ -126,7 +126,7 @@ export default function App() {
         setError((prev) => {
           if (prev && !/^setup (failed|exited)/i.test(prev)) return prev;
           if (/WinError 1314|symlink/i.test(msg)) {
-            return "Model download hit a Windows file-link limit. Tap Try again.";
+            return "Model download hit a Windows file-link issue. Tap Try again.";
           }
           return msg;
         });

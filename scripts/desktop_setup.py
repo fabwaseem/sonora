@@ -839,21 +839,12 @@ def install_kokoro_runtime_deps(uv: Path, runtime: Path, py: Path) -> None:
     emit(type="progress", phase="kokoro", percent=82, message="Kokoro runtime ready")
 
 
-def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
-    if skip:
-        emit(type="progress", phase="model", percent=95, message="Skipping model download")
-        return
-    emit(
-        type="progress",
-        phase="model",
-        percent=82,
-        message="Downloading the voice model (~350 MB)…",
-    )
-    models = runtime / "backend" / "models"
-    models.mkdir(parents=True, exist_ok=True)
+def _run_model_download(py: Path, runtime: Path, models: Path) -> tuple[int, str]:
+    """Run Kokoro download; return (exit_code, recent_log_blob)."""
     env = os.environ.copy()
     env["PYTHONPATH"] = str(runtime) + os.pathsep + env.get("PYTHONPATH", "")
-    # Avoid WinError 1314 (symlink privilege) on Windows without Developer Mode.
+    # Env alone is not enough on huggingface_hub 0.36 — see hf_paths.py.
+    # Still set it for newer hub versions and any child processes.
     env["HF_HUB_DISABLE_SYMLINKS"] = "1"
     env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
     env["HF_HOME"] = str(models)
@@ -871,7 +862,7 @@ def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
         )
     except OSError as exc:
         emit(type="error", message=str(exc))
-        sys.exit(1)
+        return 1, str(exc)
     assert proc.stdout is not None
     recent: list[str] = []
     for line in proc.stdout:
@@ -881,22 +872,52 @@ def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
             if len(recent) > 40:
                 del recent[:-40]
             emit(type="log", message=line[:400])
-    if proc.wait() != 0:
-        blob = "\n".join(recent)
+    return proc.wait(), "\n".join(recent)
+
+
+def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
+    if skip:
+        emit(type="progress", phase="model", percent=95, message="Skipping model download")
+        return
+    emit(
+        type="progress",
+        phase="model",
+        percent=82,
+        message="Downloading the voice model (~350 MB)…",
+    )
+    models = runtime / "backend" / "models"
+    models.mkdir(parents=True, exist_ok=True)
+    kokoro_hub = models / "hub" / "models--hexgrad--Kokoro-82M"
+
+    code, blob = _run_model_download(py, runtime, models)
+    if code != 0 and ("WinError 1314" in blob or "symlink" in blob.lower()):
+        # Leftover half-linked cache from older builds — clear and retry once.
+        if kokoro_hub.exists():
+            shutil.rmtree(kokoro_hub, ignore_errors=True)
+        emit(
+            type="progress",
+            phase="model",
+            percent=82,
+            message="Retrying model download (Windows copy mode)…",
+        )
+        code, blob = _run_model_download(py, runtime, models)
+
+    if code != 0:
         if "WinError 1314" in blob or "symlink" in blob.lower():
-            # Partial symlink cache can block retries — clear Kokoro hub dir.
-            kokoro_hub = models / "hub" / "models--hexgrad--Kokoro-82M"
             if kokoro_hub.exists():
                 shutil.rmtree(kokoro_hub, ignore_errors=True)
             emit(
                 type="error",
                 message=(
-                    "Model download hit a Windows file-link limit. "
-                    "Tap Try again — Sonora will use a safer download mode."
+                    "Model download failed on Windows file links. "
+                    "Tap Try again — Sonora will clear the partial cache and retry."
                 ),
             )
         else:
-            emit(type="error", message="Voice model download failed. Check your connection and try again.")
+            emit(
+                type="error",
+                message="Voice model download failed. Check your connection and try again.",
+            )
         sys.exit(1)
     emit(type="progress", phase="model", percent=95, message="Kokoro model ready")
 
