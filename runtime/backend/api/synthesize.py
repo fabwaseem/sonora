@@ -13,8 +13,9 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
-from ..core.exceptions import BackendError
+from ..core.exceptions import BackendError, SynthesisCancelled
 from ..services.synthesize import SynthRequest, SynthService, Speaker as ServiceSpeaker
 from .deps import get_synth_service
 from .schemas import SynthBase64Response, SynthRequestBody
@@ -24,12 +25,31 @@ log = logging.getLogger(__name__)
 router = APIRouter(tags=["synthesize"])
 
 
+class SynthCancelResponse(BaseModel):
+    state: str
+    cancelled: bool
+
+
+@router.post("/api/synthesize/cancel", response_model=SynthCancelResponse)
+def cancel_synthesize(
+    svc: SynthService = Depends(get_synth_service),
+) -> SynthCancelResponse:
+    """Cancel the in-flight synthesis if one is running.
+
+    Stops between speaker chunks and discards late GPU output (cache write
+    skipped). Mid-`model.generate()` work may still finish before the gate
+    frees for the next request.
+    """
+    return SynthCancelResponse(**svc.request_cancel())
+
+
 @router.post(
     "/api/synthesize",
     responses={
         200: {"content": {"audio/wav": {}}},
         400: {"description": "Invalid text, speaker, or voice"},
         404: {"description": "Voice not found"},
+        499: {"description": "Client cancelled synthesis"},
         503: {"description": "Model not loaded yet"},
         504: {"description": "Synthesis timed out"},
         507: {"description": "GPU out of memory"},
@@ -78,6 +98,8 @@ def synthesize(
                 seed=body.seed,
             )
         )
+    except SynthesisCancelled:
+        raise
     except BackendError:
         # Domain errors: let the global handler in app.py turn them into the
         # proper JSON shape (with `code`).

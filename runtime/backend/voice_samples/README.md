@@ -1,7 +1,4 @@
-# Engine voice listen samples
-
-Pre-rendered WAVs for **Kokoro** and **Qwen** catalog speakers so Preview /
-Download work the same as custom clone voices.
+# Pre-rendered listen clips for engine catalog voices (Kokoro / Qwen).
 
 Layout:
 
@@ -11,13 +8,13 @@ voice_samples/
   qwen/<voice_id>.wav
 ```
 
-Generate (from `runtime/`, main backend venv):
+Generate / refresh with the **dev utility** (not part of the app bundle):
 
 ```bash
-python -m backend.scripts.gen_engine_voice_samples
-# or
-python studio.py gen-voice-samples
+# from repo tools/
+..\runtime\backend\venv\Scripts\python.exe gen_voice_samples.py
+..\runtime\backend\venv\Scripts\python.exe gen_voice_samples.py --engine kokoro
+..\runtime\backend\venv\Scripts\python.exe gen_voice_samples.py --only af_heart,Vivian --force
 ```
 
-Requires Kokoro weights in the main env, and for Qwen: `install-qwen` +
-downloaded CustomVoice weights. Samples mention Sonora in the spoken line.
+See `tools/README.md`.

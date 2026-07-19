@@ -169,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         voices_dir=settings.voices_dir,
         uploads_dir=settings.uploads_dir,
         voice_samples_dir=settings.voice_samples_dir,
+        voice_avatars_dir=settings.voice_avatars_dir,
     )
     synth_cache = SynthCache(
         cache_dir=settings.cache_dir,

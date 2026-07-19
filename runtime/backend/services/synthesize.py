@@ -21,6 +21,7 @@ import hashlib
 import logging
 import re
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,7 @@ from ..core.engines import EngineSynthRequest, wrap_pcm_as_wav
 from ..core.gpu_gate import GpuGate
 from ..core.exceptions import (
     OutOfMemory,
+    SynthesisCancelled,
     SynthesisTimeout,
     TextInvalid,
     VoiceNotFound,
@@ -152,6 +154,36 @@ class SynthService:
         # Shared with AsrService so TTS and ASR never touch the GPU at once.
         # Constructed here when absent, so standalone callers still work.
         self._gate = gate or GpuGate(synth_timeout_s)
+        # Cooperative cancel: AbortController / POST /api/synthesize/cancel
+        # sets this so in-flight work discards results and skips cache writes.
+        # Mid-model.generate() cannot be forcibly killed without tearing down
+        # the process; we stop between chunks and after the GPU call returns.
+        self._cancel = threading.Event()
+        self._cancel_lock = threading.Lock()
+        self._active_jobs = 0
+
+    def request_cancel(self) -> dict:
+        """Signal the current synthesis (if any) to abort when possible."""
+        with self._cancel_lock:
+            if self._active_jobs <= 0:
+                return {"state": "idle", "cancelled": False}
+            self._cancel.set()
+            return {"state": "cancelling", "cancelled": True}
+
+    def _begin_job(self) -> None:
+        with self._cancel_lock:
+            self._active_jobs += 1
+            self._cancel.clear()
+
+    def _end_job(self) -> None:
+        with self._cancel_lock:
+            self._active_jobs = max(0, self._active_jobs - 1)
+            if self._active_jobs == 0:
+                self._cancel.clear()
+
+    def _raise_if_cancelled(self) -> None:
+        if self._cancel.is_set():
+            raise SynthesisCancelled("Synthesis cancelled")
 
     # -- internal helpers
     def _resolve_request_context(self, req: SynthRequest):
@@ -244,6 +276,13 @@ class SynthService:
 
     # -- public API
     def synthesize(self, req: SynthRequest) -> SynthResult:
+        self._begin_job()
+        try:
+            return self._synthesize_body(req)
+        finally:
+            self._end_job()
+
+    def _synthesize_body(self, req: SynthRequest) -> SynthResult:
         target_engine, target_name, reference_audio, voice_language, cfg, steps_override, text, reference_transcript = \
             self._resolve_request_context(req)
         effective_language_id = req.language_id or voice_language
@@ -306,6 +345,8 @@ class SynthService:
                     engine=target_name,
                 )
 
+        self._raise_if_cancelled()
+
         # Build the engine-level request. For now, single-speaker scripts
         # only — multi-speaker scripts would need to be split and the
         # per-segment WAVs concatenated. SynthService does the split when
@@ -361,6 +402,7 @@ class SynthService:
         total_duration = 0.0
         total_inference_ms = 0
         for chunk in speaker_chunks:
+            self._raise_if_cancelled()
             engine_req = EngineSynthRequest(
                 text=chunk,
                 voice_id=voice_id,
@@ -392,6 +434,8 @@ class SynthService:
             sample_rates.append(sub_sr)
             total_duration += sub.duration_sec
             total_inference_ms += sub.inference_ms
+
+        self._raise_if_cancelled()
 
         target_sr = sample_rates[0]
         joined_pcm = _concat_pcm(pcm_chunks, 150, target_sr)
@@ -488,12 +532,16 @@ class SynthService:
         cache_text: str | None = None,
         cache_voice: str | None = None,
     ) -> SynthResult:
+        self._raise_if_cancelled()
         try:
             result = self._gate.run(engine.synthesize, engine_req)
         except concurrent.futures.TimeoutError as exc:
             raise SynthesisTimeout(
                 f"synthesis exceeded {self._timeout_s}s timeout"
             ) from exc
+
+        # Drop late GPU output when the client cancelled mid-run.
+        self._raise_if_cancelled()
 
         if cache_hash_for_write and self._cache is not None and self._cache.enabled:
             try:

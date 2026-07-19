@@ -31,6 +31,9 @@ soundfile>=0.12.1
 numpy>=1.26,<3.0
 scipy>=1.11
 
+# Avatar image optimize (custom voice portraits)
+Pillow>=10.0.0
+
 # Config & validation
 pydantic>=2.7.0
 pydantic-settings>=2.4.0

@@ -36,6 +36,7 @@ def _voice_model(v: VoiceInfo) -> VoiceInfoModel:
         sample_rate=v.sample_rate,
         engine=v.engine,
         reference_transcript=v.reference_transcript,
+        has_avatar=v.has_avatar,
     )
 
 
@@ -88,11 +89,20 @@ async def upload_voice(
         default=None, description="'man', 'woman', or 'nonbinary'"
     ),
     language: str | None = Form(default=None, description="Language tag, e.g. 'en'"),
+    avatar: UploadFile | None = File(
+        default=None, description="Optional square portrait (jpg/png/webp)"
+    ),
     reg: VoiceRegistry = Depends(get_voice_registry),
 ) -> UploadVoiceResponse:
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="empty file")
+
+    avatar_bytes: bytes | None = None
+    if avatar is not None and avatar.filename:
+        avatar_bytes = await avatar.read()
+        if not avatar_bytes:
+            avatar_bytes = None
 
     try:
         info = reg.save_upload(
@@ -101,6 +111,7 @@ async def upload_voice(
             name=name,
             gender=gender,
             language=language,
+            avatar_bytes=avatar_bytes,
         )
     except VoiceInvalid as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -128,6 +139,66 @@ def download_voice_audio(
         filename=path.name,
         media_type="application/octet-stream",
     )
+
+
+@router.get("/{voice_id}/avatar")
+def download_voice_avatar(
+    voice_id: str,
+    reg: VoiceRegistry = Depends(get_voice_registry),
+) -> FileResponse:
+    try:
+        path = reg.get_avatar(voice_id)
+    except VoiceNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    media = {
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+    }.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(
+        path,
+        filename=path.name,
+        media_type=media,
+        # User-uploaded portraits change often — avoid sticky browser cache.
+        headers={"Cache-Control": "private, max-age=0, must-revalidate"},
+    )
+
+
+@router.post("/{voice_id}/avatar", response_model=VoiceInfoModel)
+async def upload_voice_avatar(
+    voice_id: str,
+    file: UploadFile = File(...),
+    reg: VoiceRegistry = Depends(get_voice_registry),
+) -> VoiceInfoModel:
+    """Replace the portrait for a custom (uploaded) voice."""
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="empty avatar file")
+    try:
+        info = reg.save_avatar(voice_id, raw)
+    except BuiltInVoiceProtected as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except VoiceNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VoiceInvalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _voice_model(info)
+
+
+@router.delete("/{voice_id}/avatar", response_model=VoiceInfoModel)
+def clear_voice_avatar(
+    voice_id: str,
+    reg: VoiceRegistry = Depends(get_voice_registry),
+) -> VoiceInfoModel:
+    """Remove a custom voice's portrait (falls back to gradient in UI)."""
+    try:
+        info = reg.clear_avatar(voice_id)
+    except BuiltInVoiceProtected as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except VoiceNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _voice_model(info)
 
 
 @router.post("/{voice_id}/meta", response_model=VoiceInfoModel)

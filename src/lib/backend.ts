@@ -11,6 +11,7 @@ export interface Voice {
   size_bytes?: number | null;
   duration_sec?: number | null;
   sample_rate?: number | null;
+  has_avatar?: boolean;
 }
 
 /**
@@ -289,6 +290,8 @@ export function createBackend(baseUrl: string) {
 
   return {
     baseUrl: root,
+    /** HTTP prefix for REST calls (`/api` in Vite dev, absolute otherwise). */
+    api,
 
     health: async () =>
       jsonOrThrow<HealthResponse>(await fetch(`${api}/health`)),
@@ -307,6 +310,8 @@ export function createBackend(baseUrl: string) {
         gender?: string;
         language?: string;
         filename?: string;
+        avatar?: Blob | null;
+        avatarFilename?: string;
       } = {},
     ): Promise<{
       id: string;
@@ -324,10 +329,44 @@ export function createBackend(baseUrl: string) {
       if (meta.name?.trim()) form.append("name", meta.name.trim());
       if (meta.gender) form.append("gender", meta.gender);
       if (meta.language?.trim()) form.append("language", meta.language.trim());
+      if (meta.avatar) {
+        form.append(
+          "avatar",
+          meta.avatar,
+          meta.avatarFilename ??
+            (meta.avatar instanceof File ? meta.avatar.name : "avatar.jpg"),
+        );
+      }
       return jsonOrThrow(
         await fetch(`${api}/voices/upload`, { method: "POST", body: form }),
       );
     },
+
+    uploadVoiceAvatar: async (
+      voiceId: string,
+      file: Blob,
+      filename = "avatar.jpg",
+    ): Promise<Voice> => {
+      const form = new FormData();
+      form.append(
+        "file",
+        file,
+        file instanceof File ? file.name : filename,
+      );
+      return jsonOrThrow<Voice>(
+        await fetch(`${api}/voices/${encodeURIComponent(voiceId)}/avatar`, {
+          method: "POST",
+          body: form,
+        }),
+      );
+    },
+
+    clearVoiceAvatar: async (voiceId: string): Promise<Voice> =>
+      jsonOrThrow<Voice>(
+        await fetch(`${api}/voices/${encodeURIComponent(voiceId)}/avatar`, {
+          method: "DELETE",
+        }),
+      ),
 
     deleteVoice: async (voiceId: string): Promise<void> => {
       const res = await fetch(
@@ -445,6 +484,11 @@ export function createBackend(baseUrl: string) {
         await fetch(eng(api, name, "/download/cancel"), { method: "POST" }),
       ),
 
+    cancelSynthesize: async () =>
+      jsonOrThrow<{ state: string; cancelled: boolean }>(
+        await fetch(`${api}/synthesize/cancel`, { method: "POST" }),
+      ),
+
     startDeleteWeights: async (name: string) =>
       jsonOrThrow<DeleteWeightsStatus>(
         await fetch(eng(api, name, "/delete-weights"), { method: "POST" }),
@@ -478,12 +522,14 @@ export function createBackend(baseUrl: string) {
         topK?: number;
         repetitionPenalty?: number;
         seed?: number | null;
+        signal?: AbortSignal;
       },
     ): Promise<SynthResult> => {
       const o = options ?? {};
       const res = await fetch(`${api}/synthesize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: o.signal,
         body: JSON.stringify({
           text,
           speakers,

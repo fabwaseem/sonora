@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     uploads_dir: Path = BACKEND_ROOT / "uploads"
     # Pre-rendered listen/download clips for engine catalog voices (Kokoro, Qwen).
     voice_samples_dir: Path = BACKEND_ROOT / "voice_samples"
+    # Stylized 3D portrait PNGs: voice_avatars/<engine|library>/<id>.png
+    voice_avatars_dir: Path = BACKEND_ROOT / "voice_avatars"
     cache_dir: Path = BACKEND_ROOT / "cache"
     # Where HuggingFace model weights are cached. Defaults to
     # `<project>/backend/models/` so everything (code + data) lives in

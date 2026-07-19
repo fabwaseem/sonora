@@ -22,6 +22,7 @@ import { PlayerScreen } from "@/components/PlayerScreen";
 import { RecentTakesPanel } from "@/components/RecentTakesPanel";
 // import { SessionTakesBox } from "@/components/SessionTakesBox";
 import { VoicesManagerScreen } from "@/components/VoicesManagerScreen";
+import { VoiceAvatar } from "@/components/VoiceAvatar";
 import { ToastHost, type ToastItem } from "@/components/ToastHost";
 import { EngineManager } from "@/components/EngineManager";
 import type { EngineJobKind } from "@/components/EngineJobDialog";
@@ -101,23 +102,6 @@ const SAMPLE_SCRIPTS: { id: string; label: string; text: string }[] = [
 
 const SAMPLE = SAMPLE_SCRIPTS[0].text;
 
-const AVATAR_GRADIENTS = [
-  "linear-gradient(135deg, #6366f1, #ec4899)",
-  "linear-gradient(135deg, #06b6d4, #3b82f6)",
-  "linear-gradient(135deg, #f59e0b, #ef4444)",
-  "linear-gradient(135deg, #10b981, #14b8a6)",
-  "linear-gradient(135deg, #8b5cf6, #6366f1)",
-  "linear-gradient(135deg, #f43f5e, #fb923c)",
-  "linear-gradient(135deg, #0ea5e9, #22d3ee)",
-  "linear-gradient(135deg, #a855f7, #f472b6)",
-];
-
-function avatarFor(id: string): string {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return AVATAR_GRADIENTS[h % AVATAR_GRADIENTS.length];
-}
-
 type StudioMode = "tts" | "player" | "stt" | "voices";
 
 interface StudioShellProps {
@@ -188,6 +172,10 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
   const playerRef = useRef(new WavPlayer());
   const audioBytesRef = useRef(new Map<string, ArrayBuffer>());
   const naturalEndRef = useRef<() => void>(() => {});
+  /** Monotonic id so late synth responses cannot overwrite newer UI state. */
+  const genRequestIdRef = useRef(0);
+  const synthAbortRef = useRef<AbortController | null>(null);
+  const busyRef = useRef(false);
   const playbackPrefsRef = useRef({
     repeatMode: readRepeatMode() as RepeatMode,
     autoplayNext: readAutoplayNext(),
@@ -418,6 +406,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
 
   const switchEngine = useCallback(
     async (name: string) => {
+      if (busyRef.current) return;
       if (name === activeEngine) {
         setManagerOpen(false);
         return;
@@ -528,6 +517,22 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
   }, [filterLanguages, langFilter]);
 
   useEffect(() => {
+    busyRef.current = busy;
+    if (busy) {
+      setSampleOpen(false);
+      voicePreviewRef.current?.pause();
+      setVoicePreviewId(null);
+    }
+  }, [busy]);
+
+  useEffect(() => {
+    return () => {
+      synthAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (busy) return;
     if (displayedVoices.length === 0) {
       setVoiceId(null);
       return;
@@ -536,7 +541,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       if (prev && displayedVoices.some((v) => v.id === prev)) return prev;
       return displayedVoices[0]?.id ?? null;
     });
-  }, [displayedVoices]);
+  }, [displayedVoices, busy]);
 
   const selected = displayedVoices.find((v) => v.id === voiceId) ?? null;
   const chars = text.length;
@@ -550,7 +555,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
   });
 
   const generate = async () => {
-    if (!voiceId || !text.trim() || busy) return;
+    if (!voiceId || !text.trim() || busyRef.current) return;
     if (
       selected &&
       !voiceUsableByEngine(selected, activeEngine, supportsCloning)
@@ -565,38 +570,71 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       );
       return;
     }
+
+    // Snapshot inputs for this request — ignore late results from older runs.
+    const requestId = ++genRequestIdRef.current;
+    const script = text.trim();
+    const requestVoiceId = voiceId;
+    const requestVoiceName = selected?.name ?? "Voice";
+    const requestEngine = activeEngine ?? "engine";
+    const requestCfg = cfg;
+    const requestExaggeration = exaggeration;
+    const requestSynthLanguage = synthLanguage;
+    const requestQuality = quality;
+    const requestKokoroSpeed = kokoroSpeed;
+    const requestQwen = { ...qwenParams };
+
+    synthAbortRef.current?.abort();
+    const abort = new AbortController();
+    synthAbortRef.current = abort;
+
     // Keep current playback untouched while synthesizing; swap to the
     // new take only after generation finishes.
+    busyRef.current = true;
     setBusy(true);
+    setSampleOpen(false);
+    setManagerOpen(false);
     setGenElapsedSec(0);
     setError(null);
     const onCpu = (device ?? "").toLowerCase().includes("cpu");
     setMeta(onCpu ? "Running on CPU — keep waiting…" : "Synthesizing…");
     try {
-      const script = text.trim();
       const result = await client.synthesize(
         script,
-        [{ name: "Speaker 1", voice: voiceId }],
+        [{ name: "Speaker 1", voice: requestVoiceId }],
         {
-          ...(showCfg && !isChatterbox ? { cfgScale: cfg } : {}),
-          ...(isChatterbox ? { cfgWeight: cfg, exaggeration } : {}),
-          ...(synthLang && synthLanguage
-            ? { languageId: synthLanguage }
+          signal: abort.signal,
+          ...(showCfg && !isChatterbox ? { cfgScale: requestCfg } : {}),
+          ...(isChatterbox
+            ? { cfgWeight: requestCfg, exaggeration: requestExaggeration }
+            : {}),
+          ...(synthLang && requestSynthLanguage
+            ? { languageId: requestSynthLanguage }
             : {}),
           ...(isVoxcpm
-            ? { inferenceSteps: QUALITY_TIMESTEPS[quality], cfgScale: cfg }
+            ? {
+                inferenceSteps: QUALITY_TIMESTEPS[requestQuality],
+                cfgScale: requestCfg,
+              }
             : {}),
-          ...(isKokoro ? { speed: kokoroSpeed } : {}),
+          ...(isKokoro ? { speed: requestKokoroSpeed } : {}),
           ...(isQwen
             ? {
-                temperature: qwenParams.temperature,
-                topP: qwenParams.topP,
-                topK: qwenParams.topK,
-                repetitionPenalty: qwenParams.repetitionPenalty,
+                temperature: requestQwen.temperature,
+                topP: requestQwen.topP,
+                topK: requestQwen.topK,
+                repetitionPenalty: requestQwen.repetitionPenalty,
               }
             : {}),
         },
       );
+      if (
+        requestId !== genRequestIdRef.current ||
+        abort.signal.aborted ||
+        !busyRef.current
+      ) {
+        return;
+      }
       const durationSec =
         result.durationSec > 0
           ? result.durationSec
@@ -606,14 +644,17 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         audioBytesRef.current.set(hash, result.audioData);
       }
       await refreshTakes();
+      if (requestId !== genRequestIdRef.current || abort.signal.aborted) {
+        return;
+      }
       const takeForSession: GenerationTake = {
         id: hash ?? `session-${Date.now()}`,
         text: script,
         name:
           script.split(/\s+/).slice(0, 6).join(" ").slice(0, 48) || "Generation",
-        voiceName: selected?.name ?? "Voice",
-        voiceId,
-        engineName: activeEngine ?? "engine",
+        voiceName: requestVoiceName,
+        voiceId: requestVoiceId,
+        engineName: requestEngine,
         durationSec,
         sampleRate: result.sampleRate,
         createdAt: Date.now(),
@@ -633,6 +674,9 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
 
       // Select + load the new take only after generation (may replace playhead).
       await playerRef.current.load(result.audioData, result.sampleRate);
+      if (requestId !== genRequestIdRef.current || abort.signal.aborted) {
+        return;
+      }
       setLoadedTakeId(takeForSession.id);
       setPlayerTakeId(takeForSession.id);
       if (mode !== "player") setGlobalBarOpen(true);
@@ -642,11 +686,46 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       );
       void softRefresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (abort.signal.aborted || requestId !== genRequestIdRef.current) {
+        return;
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      const lower = msg.toLowerCase();
+      if (lower.includes("abort") || lower.includes("cancel")) return;
+      setError(msg);
       setMeta(null);
     } finally {
-      setBusy(false);
+      if (requestId === genRequestIdRef.current) {
+        busyRef.current = false;
+        setBusy(false);
+        if (synthAbortRef.current === abort) {
+          synthAbortRef.current = null;
+        }
+      }
     }
+  };
+
+  const cancelGenerate = useCallback(() => {
+    if (!busyRef.current) return;
+    // Invalidate this run so late audio cannot land in the UI.
+    genRequestIdRef.current += 1;
+    const abort = synthAbortRef.current;
+    synthAbortRef.current = null;
+    abort?.abort();
+    void client.cancelSynthesize().catch(() => {
+      /* best-effort; AbortController already unlocks the UI */
+    });
+    busyRef.current = false;
+    setBusy(false);
+    setError(null);
+    setMeta("Cancelled");
+  }, [client]);
+
+  const applySample = (script: (typeof SAMPLE_SCRIPTS)[number]) => {
+    if (busyRef.current) return;
+    setText(script.text);
+    setError(null);
+    setSampleOpen(false);
   };
 
   const toggleVoicePreview = useCallback(
@@ -854,12 +933,6 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
     wrapNav ||
     (transportIndex >= 0 && transportIndex < transportPlaylist.length - 1);
 
-  const applySample = (script: (typeof SAMPLE_SCRIPTS)[number]) => {
-    setText(script.text);
-    setError(null);
-    setSampleOpen(false);
-  };
-
   const matchedSample = useMemo(() => {
     const normalized = text.trim();
     if (!normalized) return null;
@@ -1041,9 +1114,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             {mode === "tts" ? (
               <button
                 type="button"
-                onClick={() => setManagerOpen(true)}
-                className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]"
-                title="Open engine manager"
+                onClick={() => {
+                  if (busy) return;
+                  setManagerOpen(true);
+                }}
+                disabled={busy}
+                className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:pointer-events-none disabled:opacity-50"
+                title={busy ? "Wait for generation to finish" : "Open engine manager"}
               >
                 <div className="flex items-start gap-2">
                   <div className="min-w-0 flex-1">
@@ -1140,10 +1217,17 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
               <textarea
                 value={text}
                 onChange={(e) => {
+                  if (busy) return;
                   setText(e.target.value);
                 }}
+                readOnly={busy}
+                disabled={busy}
                 spellCheck={false}
-                className="min-h-0 flex-1 resize-none bg-transparent p-2 text-[15px] leading-relaxed text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] select-text"
+                aria-busy={busy}
+                className={cn(
+                  "min-h-0 flex-1 resize-none bg-transparent p-2 text-[15px] leading-relaxed text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] select-text",
+                  busy && "cursor-not-allowed opacity-60",
+                )}
                 style={{ userSelect: "text", WebkitUserSelect: "text" }}
                 placeholder="Type or paste your script…"
               />
@@ -1160,13 +1244,19 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 estSec={est}
                 busy={busy}
                 genElapsedSec={genElapsedSec}
-                canGenerate={Boolean(voiceId && text.trim() && !switchingTo)}
+                canGenerate={Boolean(
+                  voiceId && text.trim() && !switchingTo && !busy,
+                )}
                 sampleScripts={SAMPLE_SCRIPTS}
                 matchedSample={matchedSample}
                 sampleOpen={sampleOpen}
-                onSampleOpenChange={setSampleOpen}
+                onSampleOpenChange={(open) => {
+                  if (busy && open) return;
+                  setSampleOpen(open);
+                }}
                 onApplySample={applySample}
                 onGenerate={() => void generate()}
+                onCancel={cancelGenerate}
                 meta={meta}
               />
             </>
@@ -1205,6 +1295,14 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 await softRefresh();
               }}
               onUseVoice={async (id, switchToEngine) => {
+                if (busyRef.current) {
+                  pushToast({
+                    title: "Generation in progress",
+                    body: "Wait for the current run to finish before changing voice.",
+                    tone: "info",
+                  });
+                  return;
+                }
                 // Switch first so the voice filter includes this id before we select it.
                 if (switchToEngine && switchToEngine !== activeEngine) {
                   await switchEngine(switchToEngine);
@@ -1276,7 +1374,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             Voice library
           </div>
 
-          <div className="min-h-0 flex-1 space-y-1 overflow-auto pr-0.5">
+          <div
+            className={cn(
+              "min-h-0 flex-1 space-y-1 overflow-auto pr-0.5",
+              busy && "pointer-events-none opacity-50",
+            )}
+            aria-disabled={busy}
+          >
             {displayedVoices.length === 0 ? (
               <p className="px-1 text-[12px] text-[var(--color-faint)]">
                 No voices for this engine. Open Engines to install or download.
@@ -1299,16 +1403,15 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                   >
                     <button
                       type="button"
+                      disabled={busy}
                       onClick={() => {
+                        if (busy) return;
                         setError(null);
                         setVoiceId(v.id);
                       }}
-                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <span
-                        className="voice-avatar"
-                        style={{ backgroundImage: avatarFor(v.id) }}
-                      />
+                      <VoiceAvatar voice={v} apiBase={client.api} size={44} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13px] font-medium text-[var(--color-fg)]">
                           {v.name}
@@ -1323,9 +1426,10 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                       <button
                         type="button"
                         title={previewing ? "Pause preview" : "Preview sample"}
-                        disabled={previewBusy}
+                        disabled={previewBusy || busy}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (busy) return;
                           void toggleVoicePreview(v);
                         }}
                         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)] disabled:opacity-40"
@@ -1345,7 +1449,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             )}
           </div>
 
-          <div className="mt-3 max-h-[42%] space-y-3 overflow-y-auto border-t border-[var(--color-border)] px-2.5 py-3">
+          <div
+            className={cn(
+              "mt-3 max-h-[42%] space-y-3 overflow-y-auto border-t border-[var(--color-border)] px-2.5 py-3",
+              busy && "pointer-events-none opacity-50",
+            )}
+            aria-disabled={busy}
+          >
             {/* Language — Kokoro filters voices; Chatterbox/Qwen set synth language_id */}
             {filterByLang && filterLanguages.length > 0 ? (
               <label className="block">
@@ -1355,8 +1465,9 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 <div className="relative">
                   <select
                     value={langFilter}
+                    disabled={busy}
                     onChange={(e) => setLangFilter(e.target.value)}
-                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none"
+                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <option value="all">All languages</option>
                     {filterLanguages.map((l) => (
@@ -1381,8 +1492,9 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 <div className="relative">
                   <select
                     value={synthLanguage}
+                    disabled={busy}
                     onChange={(e) => setSynthLanguage(e.target.value)}
-                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none"
+                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <option value="">Auto</option>
                     {activeInfo?.languages.map((l) => (
@@ -1416,6 +1528,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                   max={cfgHints.max}
                   step={cfgHints.step}
                   value={cfg}
+                  disabled={busy}
                   onChange={(e) => setCfg(Number(e.target.value))}
                 />
                 {cfgHints.hint ? (
@@ -1441,6 +1554,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                   max={2}
                   step={0.05}
                   value={exaggeration}
+                  disabled={busy}
                   onChange={(e) => setExaggeration(Number(e.target.value))}
                 />
                 <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
@@ -1464,6 +1578,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                   max={2}
                   step={0.05}
                   value={kokoroSpeed}
+                  disabled={busy}
                   onChange={(e) => setKokoroSpeed(Number(e.target.value))}
                 />
               </div>
@@ -1479,7 +1594,9 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                     <button
                       key={q}
                       type="button"
+                      disabled={busy}
                       onClick={() => {
+                        if (busy) return;
                         setQuality(q);
                         try {
                           localStorage.setItem("vs.voxcpm.quality", q);
@@ -1488,7 +1605,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                         }
                       }}
                       className={cn(
-                        "flex-1 rounded-full border px-2 py-1.5 text-[11px] font-medium capitalize transition-colors",
+                        "flex-1 rounded-full border px-2 py-1.5 text-[11px] font-medium capitalize transition-colors disabled:pointer-events-none disabled:opacity-40",
                         quality === q
                           ? "border-[var(--color-accent)]/50 bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
                           : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-fg)]",
@@ -1559,6 +1676,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                       max={row.max}
                       step={row.step}
                       value={qwenParams[row.key]}
+                      disabled={busy}
                       onChange={(e) =>
                         setQwenParams((p) => ({
                           ...p,

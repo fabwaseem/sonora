@@ -1,3 +1,9 @@
+# Dev utility caches
+tools/avatars/
+tools/**/__pycache__/
+tools/**/*.pyc
+runtime/backend/voice_avatars/**/*.prompt.txt
+
 # Logs
 logs
 *.log

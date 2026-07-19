@@ -64,6 +64,7 @@ class VoiceInfoModel(BaseModel):
     # older clients that don't know about engines.
     engine: str | None = None
     reference_transcript: str | None = None
+    has_avatar: bool = False
 
 
 class VoiceMetaUpdate(BaseModel):

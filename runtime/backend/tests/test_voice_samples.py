@@ -64,6 +64,42 @@ def test_engine_sample_enriches_list_and_get(tmp_path: Path):
     assert path == sample.resolve()
 
 
+def test_avatar_attachment(tmp_path: Path):
+    voices = tmp_path / "voices"
+    uploads = tmp_path / "uploads"
+    avatars = tmp_path / "voice_avatars"
+    voices.mkdir()
+    uploads.mkdir()
+    portrait = avatars / "kokoro" / "af_heart.jpg"
+    portrait.parent.mkdir(parents=True)
+    portrait.write_bytes(b"\xff\xd8\xfffakejpeg")
+
+    reg = VoiceRegistry(voices, uploads, voice_avatars_dir=avatars)
+    reg.register_engine_voices(
+        "kokoro",
+        [
+            VoiceInfo(
+                id="af_heart",
+                name="Heart",
+                gender="woman",
+                language="en-us",
+                source="builtin",
+            ),
+            VoiceInfo(
+                id="af_alloy",
+                name="Alloy",
+                gender="woman",
+                language="en-us",
+                source="builtin",
+            ),
+        ],
+    )
+    listed = {v.id: v for v in reg.list()}
+    assert listed["af_heart"].has_avatar is True
+    assert listed["af_alloy"].has_avatar is False
+    assert reg.get_avatar("af_heart") == portrait.resolve()
+
+
 def test_list_file_voices_includes_engine_samples(tmp_path: Path):
     voices = tmp_path / "voices"
     uploads = tmp_path / "uploads"

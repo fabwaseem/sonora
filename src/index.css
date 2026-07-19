@@ -104,10 +104,12 @@ body {
 
 .voice-avatar {
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
+  width: 48px;
+  height: 48px;
   border-radius: 999px;
   background-size: cover;
+  background-position: center;
+  background-color: var(--color-surface-2);
 }
 
 .play-orb {
@@ -371,6 +373,28 @@ body {
     0 0 0 4px color-mix(in srgb, var(--color-accent) 70%, transparent);
 }
 
+.gen-dock-cancel {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-danger) 14%, var(--color-surface-2));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-danger) 35%, transparent),
+    0 6px 16px color-mix(in srgb, var(--color-danger) 12%, transparent);
+}
+
+.gen-dock-cancel:hover {
+  background: color-mix(in srgb, var(--color-danger) 22%, var(--color-surface-2));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-danger) 50%, transparent),
+    0 8px 20px color-mix(in srgb, var(--color-danger) 18%, transparent);
+}
+
+.gen-dock-cancel:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--color-bg),
+    0 0 0 4px color-mix(in srgb, var(--color-danger) 65%, transparent);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gen-pulse-dot {
     animation: none;
@@ -378,7 +402,8 @@ body {
   .gen-dock-progress-fill {
     transition: none;
   }
-  .gen-dock-cta {
+  .gen-dock-cta,
+  .gen-dock-cancel {
     transition: none;
   }
 }

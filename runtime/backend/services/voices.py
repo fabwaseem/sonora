@@ -54,6 +54,8 @@ class VoiceInfo:
     # Optional transcript of the reference clip, used by VoxCPM "ultimate
     # cloning". None when unset. Persisted in voices.json.
     reference_transcript: str | None = None
+    # True when a portrait PNG exists under voice_avatars/.
+    has_avatar: bool = False
 
 
 @dataclass
@@ -70,6 +72,7 @@ class VoiceRegistry:
     User-uploaded voices live in `uploads_dir` and are mutable.
     Engine catalog speakers (Kokoro, Qwen) may have optional listen/download
     clips under `voice_samples_dir/<engine>/<voice_id>.wav`.
+    Portrait avatars live under `voice_avatars_dir/<engine|library>/<id>.png`.
     """
 
     def __init__(
@@ -77,6 +80,7 @@ class VoiceRegistry:
         voices_dir: Path,
         uploads_dir: Path,
         voice_samples_dir: Path | None = None,
+        voice_avatars_dir: Path | None = None,
     ) -> None:
         self.voices_dir = Path(voices_dir)
         self.uploads_dir = Path(uploads_dir)
@@ -85,6 +89,11 @@ class VoiceRegistry:
             Path(voice_samples_dir)
             if voice_samples_dir is not None
             else self.voices_dir.parent / "voice_samples"
+        )
+        self.voice_avatars_dir = (
+            Path(voice_avatars_dir)
+            if voice_avatars_dir is not None
+            else self.voices_dir.parent / "voice_avatars"
         )
         # In-memory cache of voice metadata for both built-in and uploads.
         # Loaded from voices.json (built-in) and uploads/voices.json (uploads)
@@ -299,7 +308,10 @@ class VoiceRegistry:
         all_voices = {e.info.id: e.info for e in self._scan_builtin() + self._scan_uploads()}
         if voice_id not in all_voices:
             raise VoiceNotFound(f"voice not found: {voice_id}")
-        return all_voices[voice_id]
+        info = all_voices[voice_id]
+        info.engine = info.engine or "vibevoice"
+        self._attach_avatar(info)
+        return info
 
     # ------------------------------------------------------------------- API --
 
@@ -319,6 +331,7 @@ class VoiceRegistry:
             # default the tag to "vibevoice"; an engine that explicitly
             # wants filesystem voices would be set up to claim them.
             e.info.engine = e.info.engine or "vibevoice"
+            self._attach_avatar(e.info)
             fs_voices.append(e.info)
         engine_voices: list[VoiceInfo] = []
         for engine_name, voices in self._engine_voices.items():
@@ -336,6 +349,7 @@ class VoiceRegistry:
                     reference_transcript=v.reference_transcript,
                 )
                 self._attach_engine_sample(enriched, engine_name)
+                self._attach_avatar(enriched)
                 engine_voices.append(enriched)
         return fs_voices + engine_voices
 
@@ -370,6 +384,44 @@ class VoiceRegistry:
             info.sample_rate = int(meta.samplerate)
         except Exception:  # noqa: BLE001
             pass
+
+    def avatar_path(self, voice_id: str, *, engine: str | None = None, source: str | None = None) -> Path | None:
+        """Resolve portrait image for a voice, if present."""
+        if not voice_id or not self.voice_avatars_dir.is_dir():
+            return None
+        folders: list[str] = []
+        if engine in {"kokoro", "qwen"}:
+            folders.append(engine)
+        if source == "upload":
+            folders.append("upload")
+        else:
+            folders.append("library")
+        # Deduplicate while preserving order
+        seen: set[str] = set()
+        for folder in folders:
+            if folder in seen:
+                continue
+            seen.add(folder)
+            for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                path = self.voice_avatars_dir / folder / f"{voice_id}{ext}"
+                if path.is_file():
+                    return path.resolve()
+        return None
+
+    def _attach_avatar(self, info: VoiceInfo) -> None:
+        info.has_avatar = self.avatar_path(
+            info.id, engine=info.engine, source=info.source
+        ) is not None
+
+    def get_avatar(self, voice_id: str) -> Path:
+        """Return avatar image path or raise VoiceNotFound."""
+        match = next((v for v in self.list() if v.id == voice_id), None)
+        if match is None:
+            raise VoiceNotFound(f"voice not found: {voice_id}")
+        path = self.avatar_path(voice_id, engine=match.engine, source=match.source)
+        if path is None:
+            raise VoiceNotFound(f"avatar not found: {voice_id}")
+        return path
 
     def get_engine_for_voice(self, voice_id: str) -> str | None:
         """Which engine owns this voice id? Returns None if not found."""
@@ -484,6 +536,7 @@ class VoiceRegistry:
         name: str | None = None,
         gender: str | None = None,
         language: str | None = None,
+        avatar_bytes: bytes | None = None,
     ) -> VoiceInfo:
         """Validate and persist a user-uploaded voice. Returns the new voice's info."""
         suffix = Path(original_filename).suffix.lower()
@@ -546,6 +599,13 @@ class VoiceRegistry:
             self._meta_sources[target_id] = self.uploads_dir / _VOICE_META_FILENAME
             self._save_meta(target_id)
 
+        has_avatar = False
+        if avatar_bytes:
+            from .avatars import write_upload_avatar
+
+            write_upload_avatar(self.voice_avatars_dir, target_id, avatar_bytes)
+            has_avatar = True
+
         log.info("Saved uploaded voice %s (sr=%d, duration=%.2fs)", target_id, sr, duration)
         return VoiceInfo(
             id=target_id,
@@ -556,7 +616,37 @@ class VoiceRegistry:
             size_bytes=target_path.stat().st_size,
             duration_sec=duration,
             sample_rate=sr,
+            engine="vibevoice",
+            has_avatar=has_avatar,
         )
+
+    def save_avatar(self, voice_id: str, avatar_bytes: bytes) -> VoiceInfo:
+        """Set / replace the portrait for an uploaded voice."""
+        if self.is_builtin(voice_id):
+            raise BuiltInVoiceProtected("cannot set avatar on built-in library voices")
+        if self._upload_path(voice_id) is None:
+            raise VoiceNotFound(f"voice not found: {voice_id}")
+        from .avatars import write_upload_avatar
+
+        write_upload_avatar(self.voice_avatars_dir, voice_id, avatar_bytes)
+        match = next((v for v in self.list() if v.id == voice_id), None)
+        if match is None:
+            raise VoiceNotFound(f"voice not found: {voice_id}")
+        return match
+
+    def clear_avatar(self, voice_id: str) -> VoiceInfo:
+        """Remove a custom upload's portrait."""
+        if self.is_builtin(voice_id):
+            raise BuiltInVoiceProtected("cannot clear avatar on built-in library voices")
+        if self._upload_path(voice_id) is None:
+            raise VoiceNotFound(f"voice not found: {voice_id}")
+        from .avatars import delete_upload_avatar
+
+        delete_upload_avatar(self.voice_avatars_dir, voice_id)
+        match = next((v for v in self.list() if v.id == voice_id), None)
+        if match is None:
+            raise VoiceNotFound(f"voice not found: {voice_id}")
+        return match
 
     def delete(self, voice_id: str) -> None:
         if not voice_id:
@@ -568,6 +658,9 @@ class VoiceRegistry:
             raise VoiceNotFound(f"voice not found: {voice_id}")
         target.unlink()
         self._remove_meta(voice_id)
+        from .avatars import delete_upload_avatar
+
+        delete_upload_avatar(self.voice_avatars_dir, voice_id)
         log.info("Deleted uploaded voice %s", voice_id)
 
     # ---------------------------------------------------------------- helpers --

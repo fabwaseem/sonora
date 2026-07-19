@@ -56,6 +56,13 @@ class SynthesisTimeout(BackendError):
     http_status = 504
 
 
+class SynthesisCancelled(BackendError):
+    """Client aborted an in-flight synthesis (UI Cancel / disconnect)."""
+
+    code = "synthesis_cancelled"
+    http_status = 499
+
+
 class EngineStreamingNotSupported(BackendError):
     """Raised when a streaming request targets an engine that doesn't
     support chunked streaming (e.g. VibeVoice, Chatterbox in this version).

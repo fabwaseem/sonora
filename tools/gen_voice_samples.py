@@ -1,23 +1,18 @@
 """Generate Sonora-branded listen samples for engine catalog voices.
 
+Dev utility under ``tools/`` — not bundled into the desktop app.
+
 Synthesizes a short welcome clip for every Kokoro / Qwen speaker and writes
-WAV files under ``backend/voice_samples/<engine>/<voice_id>.wav``. Once present,
-``VoiceRegistry`` exposes ``size_bytes`` so Preview / Download work the same
-as custom voices.
+WAV files under ``runtime/backend/voice_samples/<engine>/<voice_id>.wav``.
 
 Requires the engine's weights (and for Qwen, its isolated venv) to be installed.
 
-Examples::
+Examples (from ``tools/`` with the backend venv)::
 
-    # From repo runtime/ with the main venv active:
-    python -m backend.scripts.gen_engine_voice_samples
-    python -m backend.scripts.gen_engine_voice_samples --engine kokoro
-    python -m backend.scripts.gen_engine_voice_samples --engine qwen --force
-    python -m backend.scripts.gen_engine_voice_samples --only af_heart,Vivian
-
-Or via studio::
-
-    python studio.py gen-voice-samples
+    ..\\runtime\\backend\\venv\\Scripts\\python.exe gen_voice_samples.py
+    ..\\runtime\\backend\\venv\\Scripts\\python.exe gen_voice_samples.py --engine kokoro
+    ..\\runtime\\backend\\venv\\Scripts\\python.exe gen_voice_samples.py --engine qwen --force
+    ..\\runtime\\backend\\venv\\Scripts\\python.exe gen_voice_samples.py --only af_heart,Vivian
 """
 
 from __future__ import annotations
@@ -27,10 +22,11 @@ import logging
 import sys
 from pathlib import Path
 
-_BACKEND_ROOT = Path(__file__).resolve().parents[1]
-_RUNTIME_ROOT = _BACKEND_ROOT.parent
+_TOOLS = Path(__file__).resolve().parent
+_REPO = _TOOLS.parent
+_RUNTIME_ROOT = _REPO / "runtime"
+_BACKEND_ROOT = _RUNTIME_ROOT / "backend"
 
-# Ensure `import backend…` works when launched as a module or via studio.py.
 if str(_RUNTIME_ROOT) not in sys.path:
     sys.path.insert(0, str(_RUNTIME_ROOT))
 
@@ -38,7 +34,7 @@ from backend.core.hf_paths import configure_hf_cache  # noqa: E402
 
 configure_hf_cache(_BACKEND_ROOT / "models")
 
-log = logging.getLogger("gen_engine_voice_samples")
+log = logging.getLogger("gen_voice_samples")
 
 # Engines that expose a speaker catalog (not clone-from-file).
 SAMPLE_ENGINES = ("kokoro", "qwen")

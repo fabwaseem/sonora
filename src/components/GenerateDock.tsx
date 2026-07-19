@@ -2,9 +2,9 @@ import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import {
   BookOpen,
   CaretDown,
-  CircleNotch,
   Clock,
   SpeakerHigh,
+  Stop,
   TextT,
 } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
@@ -24,6 +24,7 @@ interface GenerateDockProps {
   onSampleOpenChange: (open: boolean) => void;
   onApplySample: (script: SampleScript) => void;
   onGenerate: () => void;
+  onCancel: () => void;
   /** Last successful run summary, e.g. "12.8s · 22059 ms". */
   meta?: string | null;
 }
@@ -49,6 +50,7 @@ export function GenerateDock({
   onSampleOpenChange,
   onApplySample,
   onGenerate,
+  onCancel,
   meta = null,
 }: GenerateDockProps) {
   const sampleMenuRef = useRef<HTMLDivElement>(null);
@@ -70,6 +72,18 @@ export function GenerateDock({
       document.removeEventListener("keydown", onKey);
     };
   }, [sampleOpen, onSampleOpenChange]);
+
+  useEffect(() => {
+    if (!busy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [busy, onCancel]);
 
   const estLabel = formatGenEta(estSec);
   const progressPct =
@@ -142,29 +156,39 @@ export function GenerateDock({
           sampleScripts={sampleScripts}
           matchedSample={matchedSample}
           sampleOpen={sampleOpen}
+          disabled={busy}
           onSampleOpenChange={onSampleOpenChange}
           onApplySample={onApplySample}
         />
 
-        <button
-          type="button"
-          className={cn(
-            "gen-dock-cta inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full px-6 text-[13px] font-semibold transition-[transform,opacity,box-shadow] duration-200 ease-out",
-            "disabled:pointer-events-none disabled:opacity-40",
-            !busy && "hover:scale-[1.02] active:scale-[0.98]",
-          )}
-          disabled={busy || !canGenerate}
-          onClick={onGenerate}
-        >
-          {busy ? (
-            <CircleNotch size={18} className="animate-spin" weight="bold" />
-          ) : (
-            <>
-              <SpeakerHigh size={18} weight="fill" />
-              Generate
-            </>
-          )}
-        </button>
+        {busy ? (
+          <button
+            type="button"
+            className={cn(
+              "gen-dock-cancel inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full px-6 text-[13px] font-semibold transition-[transform,opacity,box-shadow] duration-200 ease-out",
+              "hover:scale-[1.02] active:scale-[0.98]",
+            )}
+            onClick={onCancel}
+            title="Cancel generation (Esc)"
+          >
+            <Stop size={18} weight="fill" />
+            Cancel
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={cn(
+              "gen-dock-cta inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full px-6 text-[13px] font-semibold transition-[transform,opacity,box-shadow] duration-200 ease-out",
+              "disabled:pointer-events-none disabled:opacity-40",
+              "hover:scale-[1.02] active:scale-[0.98]",
+            )}
+            disabled={!canGenerate}
+            onClick={onGenerate}
+          >
+            <SpeakerHigh size={18} weight="fill" />
+            Generate
+          </button>
+        )}
       </div>
     </div>
   );
@@ -215,6 +239,7 @@ function SamplePicker({
   sampleScripts,
   matchedSample,
   sampleOpen,
+  disabled = false,
   onSampleOpenChange,
   onApplySample,
 }: {
@@ -222,6 +247,7 @@ function SamplePicker({
   sampleScripts: SampleScript[];
   matchedSample: SampleScript | null;
   sampleOpen: boolean;
+  disabled?: boolean;
   onSampleOpenChange: (open: boolean) => void;
   onApplySample: (script: SampleScript) => void;
 }) {
@@ -229,15 +255,20 @@ function SamplePicker({
     <div className="relative min-w-0 flex-1" ref={sampleMenuRef}>
       <button
         type="button"
+        disabled={disabled}
         className={cn(
           "inline-flex h-11 max-w-full items-center gap-2.5 rounded-full border px-3.5 text-[12.5px] transition-colors duration-150",
+          "disabled:pointer-events-none disabled:opacity-40",
           sampleOpen
             ? "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)] text-[var(--color-fg)]"
             : "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:border-[var(--color-fg)]/20 hover:text-[var(--color-fg)]",
         )}
         aria-haspopup="menu"
         aria-expanded={sampleOpen}
-        onClick={() => onSampleOpenChange(!sampleOpen)}
+        onClick={() => {
+          if (disabled) return;
+          onSampleOpenChange(!sampleOpen);
+        }}
       >
         <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--color-inset)] text-[var(--color-muted)]">
           <BookOpen size={13} weight="bold" />
@@ -253,7 +284,7 @@ function SamplePicker({
           )}
         />
       </button>
-      {sampleOpen ? (
+      {sampleOpen && !disabled ? (
         <div
           role="menu"
           className="absolute bottom-full left-0 z-20 mb-2 max-h-64 w-[min(100%,320px)] overflow-auto rounded-[14px] border border-[var(--color-border)] bg-[var(--color-surface-2)] py-1.5 shadow-[var(--shadow-frost)]"
