@@ -77,7 +77,7 @@ def _norm_device(device: str | None) -> str:
 
 def _auto_max_new_tokens(text: str) -> int:
     """Generous max_new_tokens from text length so normal segments never
-    truncate (12 Hz tokenizer; the app caps text at 5000 chars). Capped."""
+    truncate (12 Hz tokenizer; the app caps text at 50000 chars). Capped."""
     return min(8192, 512 + len(text) * 8)
 
 

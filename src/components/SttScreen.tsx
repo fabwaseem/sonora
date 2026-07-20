@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type DragEvent,
 } from "react";
 import {
   CircleNotch,
@@ -12,6 +13,7 @@ import {
   FileAudio,
   FileVideo,
   Microphone,
+  SpeakerHigh,
   Stop,
   Trash,
   UploadSimple,
@@ -96,6 +98,69 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const LIVE_TICK_MS = 1800;
+const LIVE_MIN_SEC = 0.65;
+
+function floatTo16BitPCM(float32: Float32Array): ArrayBuffer {
+  const buf = new ArrayBuffer(float32.length * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < float32.length; i++) {
+    const s = Math.max(-1, Math.min(1, float32[i]!));
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return buf;
+}
+
+function encodeWav(samples: Float32Array, sampleRate: number): Blob {
+  const pcm = floatTo16BitPCM(samples);
+  const header = new ArrayBuffer(44);
+  const v = new DataView(header);
+  const writeStr = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  v.setUint32(4, 36 + pcm.byteLength, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  writeStr(36, "data");
+  v.setUint32(40, pcm.byteLength, true);
+  return new Blob([header, pcm], { type: "audio/wav" });
+}
+
+function downsample(
+  input: Float32Array,
+  inRate: number,
+  outRate: number,
+): Float32Array {
+  if (inRate === outRate) return input;
+  const ratio = inRate / outRate;
+  const outLen = Math.floor(input.length / ratio);
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    out[i] = input[Math.floor(i * ratio)] ?? 0;
+  }
+  return out;
+}
+
+function concatFloat32(chunks: Float32Array[]): Float32Array {
+  let len = 0;
+  for (const c of chunks) len += c.length;
+  const out = new Float32Array(len);
+  let o = 0;
+  for (const c of chunks) {
+    out.set(c, o);
+    o += c.length;
+  }
+  return out;
+}
+
 type AudioSource =
   | { kind: "none" }
   | {
@@ -177,7 +242,6 @@ export function SttScreen({
   const [timestamps, setTimestamps] = useState(true);
   const [transcript, setTranscript] = useState("");
   const [segments, setSegments] = useState<AsrSegment[]>([]);
-  const [meta, setMeta] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -185,14 +249,29 @@ export function SttScreen({
   const [recSec, setRecSec] = useState(0);
 
   const busyRef = useRef(false);
+  const recordingRef = useRef(false);
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const mediaRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
+  const sampleRateRef = useRef(48000);
+  const liveTimerRef = useRef<number | null>(null);
+  const liveBusyRef = useRef(false);
+  const liveGenRef = useRef(0);
+  const languageRef = useRef(language);
+  const timestampsRef = useRef(timestamps);
   const timerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recSecRef = useRef(0);
+
+  languageRef.current = language;
+  timestampsRef.current = timestamps;
+
+  useEffect(() => {
+    recordingRef.current = recording;
+  }, [recording]);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -215,19 +294,6 @@ export function SttScreen({
   }, [busy, recording, onBusyChange]);
 
   useEffect(() => {
-    if (!pendingTake) return;
-    if (busyRef.current || recording) return;
-    setSource({
-      kind: "take",
-      cacheHash: pendingTake.cacheHash,
-      label: pendingTake.label,
-    });
-    setError(null);
-    setMeta(null);
-    onConsumePendingTake();
-  }, [pendingTake, recording, onConsumePendingTake]);
-
-  useEffect(() => {
     busyRef.current = busy;
   }, [busy]);
 
@@ -243,122 +309,34 @@ export function SttScreen({
     return () => window.clearInterval(id);
   }, [busy]);
 
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-      if (mediaRef.current && mediaRef.current.state !== "inactive") {
-        try {
-          mediaRef.current.stop();
-        } catch {
-          /* ignore */
-        }
-      }
-    };
-  }, []);
-
-  const stopRecording = useCallback(() => {
-    if (timerRef.current) {
+  const teardownMic = useCallback(() => {
+    if (liveTimerRef.current != null) {
+      window.clearInterval(liveTimerRef.current);
+      liveTimerRef.current = null;
+    }
+    if (timerRef.current != null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    if (mediaRef.current && mediaRef.current.state !== "inactive") {
-      mediaRef.current.stop();
+    try {
+      processorRef.current?.disconnect();
+    } catch {
+      /* ignore */
     }
-    mediaRef.current = null;
-    setRecording(false);
+    processorRef.current = null;
+    void audioCtxRef.current?.close().catch(() => undefined);
+    audioCtxRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
   }, []);
 
-  const startRecording = async () => {
-    if (busyRef.current || recording) return;
-    setError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : "audio/webm";
-      const rec = new MediaRecorder(stream, { mimeType: mime });
-      chunksRef.current = [];
-      rec.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      rec.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: mime });
-        const durationSec = Math.max(1, recSecRef.current || 1);
-        setSource({
-          kind: "recording",
-          blob,
-          label: `Recording · ${formatClock(durationSec)}`,
-          durationSec,
-        });
-        stream.getTracks().forEach((t) => t.stop());
-        streamRef.current = null;
-      };
-      mediaRef.current = rec;
-      rec.start(200);
-      setRecording(true);
-      setRecSec(0);
-      recSecRef.current = 0;
-      timerRef.current = window.setInterval(() => {
-        setRecSec((s) => {
-          const next = s + 1;
-          recSecRef.current = next;
-          if (next >= 600) {
-            stopRecording();
-            return 600;
-          }
-          return next;
-        });
-      }, 1000);
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : "Microphone access denied or unavailable",
-      );
-    }
-  };
-
-  const onPickFile = (e: ChangeEvent<HTMLInputElement>) => {
-    if (busyRef.current || recording) return;
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-
-    const maxMb = asr?.maxUploadMb ?? 500;
-    const maxBytes = maxMb * 1024 * 1024;
-    if (file.size > maxBytes) {
-      setError(
-        `${isVideoFile(file) ? "Video" : "File"} is ${formatBytes(file.size)}; limit is ${maxMb} MB.`,
-      );
-      return;
-    }
-
-    const mediaKind = isVideoFile(file) ? "video" : "audio";
-    setSource({
-      kind: "file",
-      file,
-      label: file.name,
-      mediaKind,
-    });
-    setError(null);
-    setMeta(null);
-  };
-
-  const clearSource = () => {
-    if (busyRef.current || recording) return;
-    setSource({ kind: "none" });
-    setError(null);
-  };
-
-  const clearTranscript = () => {
-    if (busyRef.current) return;
-    setTranscript("");
-    setSegments([]);
-    setMeta(null);
-  };
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      liveGenRef.current += 1;
+      teardownMic();
+    };
+  }, [teardownMic]);
 
   const cancelTranscribe = useCallback(() => {
     if (!busyRef.current) return;
@@ -370,7 +348,6 @@ export function SttScreen({
     busyRef.current = false;
     setBusy(false);
     setError(null);
-    setMeta("Cancelled");
   }, [client]);
 
   useEffect(() => {
@@ -385,94 +362,383 @@ export function SttScreen({
     return () => document.removeEventListener("keydown", onKey);
   }, [busy, cancelTranscribe]);
 
-  const runTranscribe = async () => {
-    if (busyRef.current || recording) return;
-    if (!asr?.downloaded) {
-      onOpenAsrManager();
-      return;
-    }
-    if (source.kind === "none") {
-      setError("Record, upload audio/video, or pick a take before transcribing.");
-      return;
-    }
+  /** Pass `override` to start immediately with a new source (avoids waiting on setState). */
+  const runTranscribe = useCallback(
+    async (override?: AudioSource) => {
+      if (busyRef.current) return;
+      const snapSource = override ?? source;
+      if (!override && recordingRef.current) return;
 
-    const requestId = ++requestIdRef.current;
-    const lang = language.trim() || null;
-    const wantTs = timestamps;
-    const snapSource = source;
-
-    abortRef.current?.abort();
-    const abort = new AbortController();
-    abortRef.current = abort;
-
-    busyRef.current = true;
-    setBusy(true);
-    setElapsedSec(0);
-    setError(null);
-    setMeta(
-      snapSource.kind === "file" && snapSource.mediaKind === "video"
-        ? "Transcribing video…"
-        : "Transcribing…",
-    );
-
-    try {
-      let result: AsrTranscribeResult;
-      if (snapSource.kind === "take") {
-        result = await client.transcribe({
-          cacheHash: snapSource.cacheHash,
-          language: lang,
-          timestamps: wantTs,
-          signal: abort.signal,
-        });
-      } else if (snapSource.kind === "file") {
-        result = await client.transcribe({
-          file: snapSource.file,
-          filename: snapSource.file.name,
-          language: lang,
-          timestamps: wantTs,
-          signal: abort.signal,
-        });
-      } else {
-        const wav = await blobToMonoWav(snapSource.blob);
-        if (abort.signal.aborted || requestId !== requestIdRef.current) return;
-        result = await client.transcribe({
-          file: wav,
-          filename: "recording.wav",
-          language: lang,
-          timestamps: wantTs,
-          signal: abort.signal,
-        });
+      if (asr === null) {
+        // Status still loading (e.g. just opened STT from Recents) — don't open the model picker.
+        return;
       }
-
-      if (
-        requestId !== requestIdRef.current ||
-        abort.signal.aborted ||
-        !busyRef.current
-      ) {
+      if (!asr.downloaded) {
+        onOpenAsrManager();
+        return;
+      }
+      if (snapSource.kind === "none") {
+        setError(
+          "Record or upload audio/video — transcription starts automatically.",
+        );
         return;
       }
 
-      setTranscript(result.text);
-      setSegments(result.segments);
-      setMeta(`${(result.inferenceMs / 1000).toFixed(1)}s`);
-      void refreshStatus();
-    } catch (e) {
-      if (abort.signal.aborted || requestId !== requestIdRef.current) return;
-      const msg = e instanceof Error ? e.message : String(e);
-      const lower = msg.toLowerCase();
-      if (lower.includes("abort") || lower.includes("cancel")) return;
-      if (lower.includes("not downloaded") || lower.includes("asr_unavailable")) {
-        onOpenAsrManager();
+      if (override) {
+        setSource(override);
       }
-      setError(msg);
-      setMeta(null);
-    } finally {
-      if (requestId === requestIdRef.current) {
-        busyRef.current = false;
-        setBusy(false);
-        if (abortRef.current === abort) abortRef.current = null;
+
+      const requestId = ++requestIdRef.current;
+      const lang = language.trim() || null;
+      const wantTs = timestamps;
+
+      abortRef.current?.abort();
+      const abort = new AbortController();
+      abortRef.current = abort;
+
+      busyRef.current = true;
+      setBusy(true);
+      setElapsedSec(0);
+      setError(null);
+
+      try {
+        let result: AsrTranscribeResult;
+        if (snapSource.kind === "take") {
+          result = await client.transcribe({
+            cacheHash: snapSource.cacheHash,
+            language: lang,
+            timestamps: wantTs,
+            signal: abort.signal,
+          });
+        } else if (snapSource.kind === "file") {
+          result = await client.transcribe({
+            file: snapSource.file,
+            filename: snapSource.file.name,
+            language: lang,
+            timestamps: wantTs,
+            signal: abort.signal,
+          });
+        } else {
+          const wav = await blobToMonoWav(snapSource.blob);
+          if (abort.signal.aborted || requestId !== requestIdRef.current) return;
+          result = await client.transcribe({
+            file: wav,
+            filename: "recording.wav",
+            language: lang,
+            timestamps: wantTs,
+            signal: abort.signal,
+          });
+        }
+
+        if (
+          requestId !== requestIdRef.current ||
+          abort.signal.aborted ||
+          !busyRef.current
+        ) {
+          return;
+        }
+
+        setTranscript(result.text);
+        setSegments(result.segments);
+        void refreshStatus();
+      } catch (e) {
+        if (abort.signal.aborted || requestId !== requestIdRef.current) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        const lower = msg.toLowerCase();
+        if (lower.includes("abort") || lower.includes("cancel")) return;
+        if (
+          lower.includes("not downloaded") ||
+          lower.includes("asr_unavailable")
+        ) {
+          onOpenAsrManager();
+        }
+        setError(msg);
+      } finally {
+        if (requestId === requestIdRef.current) {
+          busyRef.current = false;
+          setBusy(false);
+          if (abortRef.current === abort) abortRef.current = null;
+        }
       }
+    },
+    [
+      asr,
+      client,
+      language,
+      onOpenAsrManager,
+      refreshStatus,
+      source,
+      timestamps,
+    ],
+  );
+
+  const runTranscribeRef = useRef(runTranscribe);
+  runTranscribeRef.current = runTranscribe;
+
+  useEffect(() => {
+    if (!pendingTake) return;
+    if (busyRef.current || recordingRef.current) return;
+
+    const next: AudioSource = {
+      kind: "take",
+      cacheHash: pendingTake.cacheHash,
+      label: pendingTake.label,
+    };
+    setSource(next);
+    setError(null);
+
+    // Wait for ASR status before starting (screen just mounted when coming from Recents).
+    if (asr === null) return;
+
+    onConsumePendingTake();
+    if (!asr.downloaded) {
+      onOpenAsrManager();
+      return;
     }
+    void runTranscribeRef.current(next);
+  }, [pendingTake, asr, onConsumePendingTake, onOpenAsrManager]);
+
+  const liveTick = useCallback(
+    async (gen: number, finalPass: boolean) => {
+      if (gen !== liveGenRef.current) return;
+      if (liveBusyRef.current) return;
+      const chunks = pcmChunksRef.current;
+      if (!chunks.length) return;
+      const raw = concatFloat32(chunks);
+      const sr = sampleRateRef.current;
+      if (raw.length < sr * (finalPass ? 0.35 : LIVE_MIN_SEC)) return;
+
+      liveBusyRef.current = true;
+      try {
+        const mono16 = downsample(raw, sr, 16000);
+        if (mono16.length < 16000 * 0.25) return;
+        if (gen !== liveGenRef.current) return;
+
+        const wav = encodeWav(mono16, 16000);
+        const lang = languageRef.current.trim() || null;
+        const result = await client.transcribe({
+          file: wav,
+          filename: "live.wav",
+          language: lang,
+          timestamps: false,
+        });
+        if (gen !== liveGenRef.current) return;
+        const text = (result.text ?? "").trim();
+        if (text) {
+          setTranscript(text);
+          setError(null);
+        }
+      } catch (e) {
+        if (gen !== liveGenRef.current) return;
+        if (!finalPass) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!/abort|cancel/i.test(msg)) setError(msg);
+      } finally {
+        liveBusyRef.current = false;
+      }
+    },
+    [client],
+  );
+
+  const stopRecording = useCallback(() => {
+    if (!recordingRef.current) return;
+    const gen = liveGenRef.current;
+    recordingRef.current = false;
+    setRecording(false);
+
+    if (liveTimerRef.current != null) {
+      window.clearInterval(liveTimerRef.current);
+      liveTimerRef.current = null;
+    }
+    if (timerRef.current != null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+
+    try {
+      processorRef.current?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    processorRef.current = null;
+    void audioCtxRef.current?.close().catch(() => undefined);
+    audioCtxRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+
+    const durationSec = Math.max(1, recSecRef.current || 1);
+    const raw = concatFloat32(pcmChunksRef.current);
+    const sr = sampleRateRef.current;
+
+    void (async () => {
+      // Final live pass with the full buffer (same gen so the check passes).
+      liveBusyRef.current = false;
+      await liveTick(gen, true);
+      liveGenRef.current += 1;
+      const finishGen = liveGenRef.current;
+
+      let blob: Blob;
+      if (raw.length > 0) {
+        const mono16 = downsample(raw, sr, 16000);
+        blob = encodeWav(mono16, 16000);
+      } else {
+        blob = new Blob([], { type: "audio/wav" });
+      }
+
+      const next: AudioSource = {
+        kind: "recording",
+        blob,
+        label: `Recording · ${formatClock(durationSec)}`,
+        durationSec,
+      };
+      setSource(next);
+      pcmChunksRef.current = [];
+
+      // Optional timed segments after live text is already on screen.
+      if (timestampsRef.current && blob.size > 44) {
+        if (finishGen !== liveGenRef.current) return;
+        await runTranscribeRef.current(next);
+      }
+    })();
+  }, [liveTick]);
+
+  const startRecording = async () => {
+    if (busyRef.current || recording) return;
+    if (asr !== null && !asr.downloaded) {
+      onOpenAsrManager();
+      return;
+    }
+    setError(null);
+    setSegments([]);
+    setTranscript("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          channelCount: 1,
+        },
+      });
+      streamRef.current = stream;
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      sampleRateRef.current = ctx.sampleRate;
+      pcmChunksRef.current = [];
+      const sourceNode = ctx.createMediaStreamSource(stream);
+      // ScriptProcessor is deprecated but widely supported in Tauri WebView2.
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+      processor.onaudioprocess = (ev) => {
+        if (!recordingRef.current) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        pcmChunksRef.current.push(new Float32Array(input));
+      };
+      sourceNode.connect(processor);
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      processor.connect(mute);
+      mute.connect(ctx.destination);
+
+      const myGen = ++liveGenRef.current;
+      liveTimerRef.current = window.setInterval(() => {
+        void liveTick(myGen, false);
+      }, LIVE_TICK_MS);
+
+      recordingRef.current = true;
+      setRecording(true);
+      setRecSec(0);
+      recSecRef.current = 0;
+      timerRef.current = window.setInterval(() => {
+        setRecSec((s) => {
+          const next = s + 1;
+          recSecRef.current = next;
+          if (next >= 600) {
+            stopRecording();
+            return 600;
+          }
+          return next;
+        });
+      }, 1000);
+
+      // First partial as soon as we have a bit of speech.
+      window.setTimeout(() => {
+        void liveTick(myGen, false);
+      }, 900);
+    } catch (e) {
+      teardownMic();
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Microphone access denied or unavailable",
+      );
+    }
+  };
+
+  const ingestFile = useCallback(
+    (file: File) => {
+      if (busyRef.current || recordingRef.current) return;
+
+      const maxMb = asr?.maxUploadMb ?? 10240;
+      const maxBytes = maxMb * 1024 * 1024;
+      if (file.size > maxBytes) {
+        setError(
+          `${isVideoFile(file) ? "Video" : "File"} is ${formatBytes(file.size)}; limit is ${maxMb} MB.`,
+        );
+        return;
+      }
+
+      const mediaKind = isVideoFile(file) ? "video" : "audio";
+      const next: AudioSource = {
+        kind: "file",
+        file,
+        label: file.name,
+        mediaKind,
+      };
+      setError(null);
+      void runTranscribeRef.current(next);
+    },
+    [asr?.maxUploadMb],
+  );
+
+  const onPickFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    ingestFile(file);
+  };
+
+  const [dragOver, setDragOver] = useState(false);
+
+  const onDropZoneDrag = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (busyRef.current || recordingRef.current) return;
+    if (e.type === "dragenter" || e.type === "dragover") {
+      setDragOver(true);
+    } else if (e.type === "dragleave") {
+      setDragOver(false);
+    }
+  };
+
+  const onDropZoneDrop = (e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+    if (busyRef.current || recordingRef.current) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) ingestFile(file);
+  };
+
+  const clearSource = () => {
+    if (busyRef.current || recording) return;
+    setSource({ kind: "none" });
+    setError(null);
+  };
+
+  const clearTranscript = () => {
+    if (busyRef.current) return;
+    setTranscript("");
+    setSegments([]);
   };
 
   const copyTranscript = async () => {
@@ -542,17 +808,48 @@ export function SttScreen({
     }
   };
 
+  const statusReady = asr !== null;
   const downloaded = Boolean(asr?.downloaded);
   const canRun =
     downloaded && source.kind !== "none" && !busy && !recording;
   const locked = busy || recording;
 
+  const sourceKindLabel =
+    source.kind === "take"
+      ? "Generated take"
+      : source.kind === "file"
+        ? source.mediaKind === "video"
+          ? "Video file"
+          : "Audio file"
+        : source.kind === "recording"
+          ? "Recording"
+          : null;
+
+  const sourceMeta =
+    source.kind === "file"
+      ? formatBytes(source.file.size)
+      : source.kind === "recording"
+        ? formatClock(source.durationSec)
+        : source.kind === "take"
+          ? "From Recents"
+          : null;
+
   return (
     <>
-      <section className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
-        {!downloaded ? (
+      <section className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-5">
+        {!statusReady ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+            <CircleNotch
+              size={22}
+              className="animate-spin text-[var(--color-muted)]"
+            />
+            <p className="text-[13px] text-[var(--color-muted)]">
+              Preparing speech to text…
+            </p>
+          </div>
+        ) : !downloaded ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-inset)] text-[var(--color-muted)]">
+            <div className="flex h-14 w-14 items-center justify-center rounded-[18px] bg-[var(--color-inset)] text-[var(--color-muted)] ring-1 ring-[var(--color-border)]">
               <Waveform size={28} weight="duotone" />
             </div>
             <div className="max-w-md space-y-2">
@@ -564,7 +861,9 @@ export function SttScreen({
                 a good default.
               </p>
               {statusError ? (
-                <p className="text-[12px] text-[var(--color-danger)]">{statusError}</p>
+                <p className="text-[12px] text-[var(--color-danger)]">
+                  {statusError}
+                </p>
               ) : null}
             </div>
             <Button size="lg" onClick={onOpenAsrManager}>
@@ -573,11 +872,16 @@ export function SttScreen({
           </div>
         ) : (
           <>
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <span className="text-[13px] font-medium text-[var(--color-fg)]">
-                Transcript
-              </span>
-              <div className="ml-auto flex flex-wrap gap-1.5">
+            <header className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h1 className="text-[16px] font-semibold tracking-tight text-[var(--color-fg)]">
+                  Transcript
+                </h1>
+                <p className="mt-0.5 text-[12px] text-[var(--color-muted)]">
+                  Edit freely after transcription — export when ready.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -623,7 +927,7 @@ export function SttScreen({
                   icon={Trash}
                 />
               </div>
-            </div>
+            </header>
 
             <textarea
               value={transcript}
@@ -637,22 +941,22 @@ export function SttScreen({
               aria-busy={busy}
               placeholder="Your transcript will appear here…"
               className={cn(
-                "min-h-0 flex-1 resize-none bg-transparent p-2 text-[15px] leading-relaxed text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] select-text",
+                "min-h-0 flex-1 resize-none rounded-[14px] bg-[var(--color-inset)] p-4 text-[15px] leading-relaxed text-[var(--color-fg)] outline-none ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-faint)] select-text",
                 busy && "cursor-not-allowed opacity-60",
               )}
               style={{ userSelect: "text", WebkitUserSelect: "text" }}
             />
 
             {error ? (
-              <div className="mb-3 rounded-[12px] border border-[var(--color-danger)]/30 bg-[var(--color-danger)]/10 px-3 py-2 text-[12px] text-[var(--color-danger)] select-text">
+              <div className="mt-3 rounded-[12px] border border-[var(--color-danger)]/30 bg-[var(--color-danger)]/10 px-3 py-2 text-[12px] text-[var(--color-danger)] select-text">
                 {error}
               </div>
             ) : null}
 
-            <div className="shrink-0 space-y-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-inset)]/40 p-3.5">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="mt-4 shrink-0 space-y-3 rounded-[16px] border border-[var(--color-border)] bg-[var(--color-inset)]/50 p-3.5">
+              <div className="flex flex-wrap items-end gap-2.5">
                 <label className="relative min-w-[140px] flex-1">
-                  <span className="mb-1 block text-[11px] text-[var(--color-faint)]">
+                  <span className="mb-1.5 block text-[11px] font-medium text-[var(--color-faint)]">
                     Language
                   </span>
                   <Select
@@ -670,103 +974,88 @@ export function SttScreen({
                     ]}
                   />
                 </label>
-                <label className="flex items-center gap-2 pt-5 text-[12px] text-[var(--color-muted)]">
-                  <input
-                    type="checkbox"
-                    checked={timestamps}
-                    disabled={locked}
-                    onChange={(e) => setTimestamps(e.target.checked)}
-                    className="accent-[var(--color-accent)]"
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={timestamps}
+                  disabled={locked}
+                  onClick={() => setTimestamps((v) => !v)}
+                  className={cn(
+                    "inline-flex h-10 shrink-0 items-center gap-2 rounded-full border px-3.5 text-[12px] font-medium transition-colors disabled:opacity-40",
+                    timestamps
+                      ? "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)] text-[var(--color-fg)]"
+                      : "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      timestamps
+                        ? "bg-[var(--color-accent)]"
+                        : "bg-[var(--color-faint)]",
+                    )}
                   />
                   Timestamps
-                </label>
-                <div className="ml-auto min-w-0 pt-5 text-right text-[11px] text-[var(--color-faint)]">
-                  {busy ? (
-                    <span className="font-mono tabular-nums text-[var(--color-muted)]">
-                      {(meta ?? "Transcribing…").replace(/\…$/, "")}… {elapsedSec}s
-                    </span>
-                  ) : meta ? (
-                    <span className="font-mono tabular-nums" title={meta}>
-                      {meta}
-                    </span>
-                  ) : (
-                    "Ready"
-                  )}
-                </div>
+                </button>
+                {busy ? (
+                  <button
+                    type="button"
+                    className={cn(
+                      "gen-dock-cancel ml-auto inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-full px-5 text-[13px] font-semibold",
+                      "hover:scale-[1.02] active:scale-[0.98]",
+                    )}
+                    onClick={cancelTranscribe}
+                    title="Cancel transcription (Esc)"
+                  >
+                    <Stop size={16} weight="fill" />
+                    Cancel
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={cn(
+                      "gen-dock-cta ml-auto inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-full px-5 text-[13px] font-semibold",
+                      "disabled:pointer-events-none disabled:opacity-40",
+                      "hover:scale-[1.02] active:scale-[0.98]",
+                    )}
+                    disabled={!canRun}
+                    onClick={() => void runTranscribe()}
+                  >
+                    <Waveform size={16} weight="fill" />
+                    Run again
+                  </button>
+                )}
               </div>
 
               {busy ? (
-                <div
-                  className="gen-dock-progress"
-                  role="progressbar"
-                  aria-label="Transcription progress"
-                >
+                <div className="space-y-2">
                   <div
-                    className="gen-dock-progress-fill"
-                    style={{ width: `${Math.min(88, 18 + elapsedSec * 4)}%` }}
-                  />
+                    className="relative h-2 overflow-hidden rounded-full bg-[var(--color-inset)] ring-1 ring-[var(--color-border)]"
+                    role="progressbar"
+                    aria-label="Transcription progress"
+                    aria-valuetext={formatClock(elapsedSec)}
+                  >
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full bg-[linear-gradient(90deg,var(--color-accent),var(--color-accent-2))] transition-[width] duration-500 ease-out"
+                      style={{
+                        width: `${Math.min(92, 12 + elapsedSec * 3.2)}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="inline-flex items-center gap-1.5 text-[12px] text-[var(--color-muted)]">
+                      <CircleNotch
+                        size={12}
+                        className="animate-spin text-[var(--color-accent)]"
+                      />
+                      Transcribing
+                    </p>
+                    <p className="font-mono text-[12px] font-medium tabular-nums tracking-tight text-[var(--color-fg)]">
+                      {formatClock(elapsedSec)}
+                    </p>
+                  </div>
                 </div>
-              ) : (
-                <div className="h-px bg-[var(--color-border)]/80" />
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="secondary"
-                  disabled={locked}
-                  onClick={() => void startRecording()}
-                  icon={Microphone}
-                >
-                  Record
-                </Button>
-                <Button
-                  variant="secondary"
-                  disabled={locked}
-                  onClick={() => fileInputRef.current?.click()}
-                  icon={UploadSimple}
-                  title="Upload audio or video"
-                >
-                  Audio / video
-                </Button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={ACCEPT}
-                  className="hidden"
-                  onChange={onPickFile}
-                />
-
-                <div className="ml-auto flex items-center gap-2">
-                  {busy ? (
-                    <button
-                      type="button"
-                      className={cn(
-                        "gen-dock-cancel inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full px-6 text-[13px] font-semibold",
-                        "hover:scale-[1.02] active:scale-[0.98]",
-                      )}
-                      onClick={cancelTranscribe}
-                      title="Cancel transcription (Esc)"
-                    >
-                      <Stop size={18} weight="fill" />
-                      Cancel
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className={cn(
-                        "gen-dock-cta inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full px-6 text-[13px] font-semibold",
-                        "disabled:pointer-events-none disabled:opacity-40",
-                        "hover:scale-[1.02] active:scale-[0.98]",
-                      )}
-                      disabled={!canRun}
-                      onClick={() => void runTranscribe()}
-                    >
-                      <Waveform size={18} weight="fill" />
-                      Transcribe
-                    </button>
-                  )}
-                </div>
-              </div>
+              ) : null}
             </div>
           </>
         )}
@@ -774,98 +1063,220 @@ export function SttScreen({
 
       <div className="flex min-h-0 flex-col gap-3">
         <aside className="flex min-h-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
-          <div className="mb-3 text-[13px] font-medium text-[var(--color-fg)]">
-            Audio source
+          <div className="mb-3">
+            <div className="text-[13px] font-medium text-[var(--color-fg)]">
+              Source
+            </div>
+            <p className="mt-0.5 text-[11px] text-[var(--color-faint)]">
+              Record or drop a file — live text while you speak.
+            </p>
           </div>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={ACCEPT}
+            className="hidden"
+            onChange={onPickFile}
+          />
+
           {recording ? (
-            <div className="mb-4 rounded-[14px] border border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10 px-3 py-3">
-              <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--color-danger)]">
-                <span className="gen-pulse-dot !bg-[var(--color-danger)]" />
-                Recording
+            <div className="mb-4 overflow-hidden rounded-[16px] border border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10">
+              <div className="flex flex-col items-center gap-3 px-4 py-6 text-center">
+                <span className="gen-pulse-dot !h-3 !w-3 !bg-[var(--color-danger)]" />
+                <div>
+                  <div className="text-[13px] font-semibold text-[var(--color-danger)]">
+                    Recording
+                  </div>
+                  <p className="mt-1 font-mono text-[22px] tabular-nums tracking-tight text-[var(--color-fg)]">
+                    {formatClock(recSec)}
+                  </p>
+                </div>
+                <Button
+                  className="w-full max-w-[200px]"
+                  variant="danger"
+                  onClick={stopRecording}
+                  icon={Stop}
+                >
+                  Stop
+                </Button>
               </div>
-              <p className="mt-1 font-mono text-[12px] tabular-nums text-[var(--color-muted)]">
-                {formatClock(recSec)}
-              </p>
-              <Button
-                className="mt-3 w-full"
-                variant="danger"
-                onClick={stopRecording}
-                icon={Stop}
-              >
-                Stop
-              </Button>
             </div>
           ) : source.kind === "none" ? (
-            <p className="mb-4 text-[12px] leading-relaxed text-[var(--color-faint)]">
-              Record from your mic, upload audio or video (mp4, mov, mkv,
-              webm…), or send a take from the Player.
-            </p>
+            <div className="mb-4 space-y-2.5">
+              <button
+                type="button"
+                disabled={locked || !downloaded}
+                onDragEnter={onDropZoneDrag}
+                onDragOver={onDropZoneDrag}
+                onDragLeave={onDropZoneDrag}
+                onDrop={onDropZoneDrop}
+                onClick={() => fileInputRef.current?.click()}
+                className={cn(
+                  "flex w-full flex-col items-center gap-2.5 rounded-[16px] border border-dashed px-4 py-7 text-center transition-colors disabled:pointer-events-none disabled:opacity-40",
+                  dragOver
+                    ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]"
+                    : "border-[var(--color-border)] bg-[var(--color-inset)] hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]/60",
+                )}
+              >
+                <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--color-surface)] ring-1 ring-[var(--color-border)]">
+                  <UploadSimple
+                    size={20}
+                    className={
+                      dragOver
+                        ? "text-[var(--color-accent)]"
+                        : "text-[var(--color-muted)]"
+                    }
+                  />
+                </span>
+                <span>
+                  <span className="block text-[13px] font-medium text-[var(--color-fg)]">
+                    {dragOver ? "Drop to upload" : "Drop audio or video"}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[var(--color-faint)]">
+                    or click to browse · mp3, wav, mp4, mov…
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={locked || !downloaded}
+                onClick={() => void startRecording()}
+                className="flex w-full items-center gap-3 rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]/60 disabled:pointer-events-none disabled:opacity-40"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--color-accent-soft)] text-[var(--color-accent)]">
+                  <Microphone size={16} weight="fill" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-medium text-[var(--color-fg)]">
+                    Record from mic
+                  </span>
+                  <span className="block text-[11px] text-[var(--color-faint)]">
+                    Text appears live as you speak
+                  </span>
+                </span>
+              </button>
+            </div>
           ) : (
             <div
               className={cn(
-                "mb-4 rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3",
-                busy && "opacity-60",
+                "mb-4 overflow-hidden rounded-[16px] border border-[var(--color-border)] bg-[var(--color-inset)]",
+                busy && "opacity-70",
               )}
             >
-              <div className="flex items-start gap-2">
-                {source.kind === "file" && source.mediaKind === "video" ? (
-                  <FileVideo
-                    size={18}
-                    className="mt-0.5 shrink-0 text-[var(--color-muted)]"
-                  />
-                ) : (
-                  <FileAudio
-                    size={18}
-                    className="mt-0.5 shrink-0 text-[var(--color-muted)]"
-                  />
-                )}
+              <div className="flex items-start gap-3 px-3.5 py-3.5">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] bg-[var(--color-surface)] ring-1 ring-[var(--color-border)]">
+                  {source.kind === "file" && source.mediaKind === "video" ? (
+                    <FileVideo size={20} className="text-[var(--color-muted)]" />
+                  ) : source.kind === "take" ? (
+                    <SpeakerHigh
+                      size={20}
+                      className="text-[var(--color-muted)]"
+                    />
+                  ) : source.kind === "recording" ? (
+                    <Microphone
+                      size={20}
+                      weight="fill"
+                      className="text-[var(--color-muted)]"
+                    />
+                  ) : (
+                    <FileAudio size={20} className="text-[var(--color-muted)]" />
+                  )}
+                </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px] font-medium text-[var(--color-fg)]">
                     {source.label}
                   </div>
-                  <div className="mt-0.5 text-[11px] capitalize text-[var(--color-faint)]">
-                    {source.kind === "take"
-                      ? "Generated take"
-                      : source.kind === "file"
-                        ? source.mediaKind
-                        : source.kind}
-                    {source.kind === "file"
-                      ? ` · ${formatBytes(source.file.size)}`
-                      : ""}
+                  <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--color-faint)]">
+                    <span>{sourceKindLabel}</span>
+                    {sourceMeta ? (
+                      <>
+                        <span className="opacity-40">·</span>
+                        <span className="font-mono tabular-nums">
+                          {sourceMeta}
+                        </span>
+                      </>
+                    ) : null}
                   </div>
+                  {busy ? (
+                    <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[var(--color-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-accent)]">
+                      <CircleNotch size={10} className="animate-spin" />
+                      Transcribing
+                    </div>
+                  ) : (
+                    <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[var(--color-success)]/15 px-2 py-0.5 text-[10px] font-medium text-[var(--color-success)]">
+                      Ready
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
                   disabled={locked}
                   onClick={clearSource}
-                  className="text-[var(--color-faint)] hover:text-[var(--color-fg)] disabled:opacity-40"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--color-faint)] transition-colors hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] disabled:opacity-40"
                   title="Clear source"
                 >
                   <Trash size={14} />
                 </button>
               </div>
+              <div className="grid grid-cols-2 gap-px border-t border-[var(--color-border)] bg-[var(--color-border)]">
+                <button
+                  type="button"
+                  disabled={locked || !downloaded}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex items-center justify-center gap-1.5 bg-[var(--color-inset)] px-3 py-2.5 text-[12px] font-medium text-[var(--color-muted)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-fg)] disabled:opacity-40"
+                >
+                  <UploadSimple size={14} />
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  disabled={locked || !downloaded}
+                  onClick={() => void startRecording()}
+                  className="flex items-center justify-center gap-1.5 bg-[var(--color-inset)] px-3 py-2.5 text-[12px] font-medium text-[var(--color-muted)] transition-colors hover:bg-[var(--color-surface-2)] hover:text-[var(--color-fg)] disabled:opacity-40"
+                >
+                  <Microphone size={14} />
+                  Re-record
+                </button>
+              </div>
             </div>
           )}
 
-          <div className="mb-2 text-[13px] font-medium text-[var(--color-fg)]">
-            Segments
+          <div className="mb-2 flex items-baseline justify-between gap-2">
+            <div className="text-[13px] font-medium text-[var(--color-fg)]">
+              Segments
+            </div>
+            {segments.length > 0 ? (
+              <span className="font-mono text-[11px] tabular-nums text-[var(--color-faint)]">
+                {segments.length}
+              </span>
+            ) : null}
           </div>
           <div className="min-h-0 flex-1 space-y-1 overflow-auto pr-0.5">
             {busy ? (
-              <div className="flex items-center gap-2 px-1 py-6 text-[12px] text-[var(--color-muted)]">
-                <CircleNotch size={14} className="animate-spin" />
-                Working…
+              <div className="flex flex-col items-center justify-center gap-2 px-1 py-10 text-center">
+                <CircleNotch
+                  size={18}
+                  className="animate-spin text-[var(--color-muted)]"
+                />
+                <p className="text-[12px] text-[var(--color-muted)]">
+                  Building segments…
+                </p>
               </div>
             ) : segments.length === 0 ? (
-              <p className="px-1 text-[12px] text-[var(--color-faint)]">
-                Enable timestamps to see timed segments after transcription.
-              </p>
+              <div className="rounded-[14px] border border-dashed border-[var(--color-border)] px-3 py-8 text-center">
+                <p className="text-[12px] text-[var(--color-faint)]">
+                  {timestamps
+                    ? "Timed segments appear after transcription."
+                    : "Turn on Timestamps to get a timed segment list."}
+                </p>
+              </div>
             ) : (
               segments.map((seg, i) => (
                 <div
                   key={`${seg.start}-${i}`}
-                  className="rounded-[12px] px-2.5 py-2 hover:bg-[var(--color-surface-2)]/70"
+                  className="rounded-[12px] px-2.5 py-2 transition-colors hover:bg-[var(--color-surface-2)]/70"
                 >
                   <div className="font-mono text-[10px] tabular-nums text-[var(--color-faint)]">
                     {formatClock(seg.start)} – {formatClock(seg.end)}

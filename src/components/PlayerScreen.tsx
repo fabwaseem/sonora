@@ -67,15 +67,15 @@ export function PlayerScreen({
           No recordings yet
         </h2>
         <p className="mt-2 max-w-sm text-[13px] leading-relaxed text-[var(--color-muted)]">
-          Generate a voice from your script, then open it here to listen with
-          the full player.
+          Generate a voice from your script, then open Recents to listen and
+          export.
         </p>
         <button
           type="button"
           className="mt-5 inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-semibold text-[#0a0a0a]"
           onClick={onGoGenerate}
         >
-          Go to Text to speech
+          Generate a take
         </button>
       </div>
     );

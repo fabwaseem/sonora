@@ -25,14 +25,12 @@ export function RecentTakesPanel({
 }: RecentTakesPanelProps) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="mb-3">
+      <div className="mb-3 flex items-baseline justify-between gap-2">
         <div className="text-[13px] font-medium text-[var(--color-fg)]">
-          Recent
+          Recents
         </div>
-        <p className="mt-0.5 text-[11px] text-[var(--color-faint)]">
-          {takes.length === 0
-            ? "All generated voices from the studio cache"
-            : `${takes.length} saved · studio cache`}
+        <p className="text-[11px] text-[var(--color-faint)]">
+          {takes.length === 0 ? "Nothing yet" : `${takes.length} saved`}
         </p>
       </div>
 

@@ -3,6 +3,7 @@ import {
   ArrowsClockwise,
   CaretRight,
   CircleNotch,
+  ClockCounterClockwise,
   DownloadSimple,
   GearSix,
   Keyboard,
@@ -10,7 +11,6 @@ import {
   Microphone,
   Pause,
   Play,
-  SpeakerHigh,
   Waveform,
   X,
 } from "@phosphor-icons/react";
@@ -30,7 +30,7 @@ import { ToastHost, type ToastItem } from "@/components/ToastHost";
 import { EngineManager } from "@/components/EngineManager";
 import { AsrManager } from "@/components/AsrManager";
 import { DownloadsManager } from "@/components/DownloadsManager";
-import { SettingsModal } from "@/components/SettingsModal";
+import { SettingsScreen } from "@/components/SettingsScreen";
 import type { EngineJobKind } from "@/components/EngineJobDialog";
 import { useEngineJobs, isAsrJobEngine } from "@/hooks/useEngineJobs";
 import { api as desktopApi } from "@/lib/api";
@@ -114,7 +114,18 @@ const SAMPLE_SCRIPTS: { id: string; label: string; text: string }[] = [
 
 const SAMPLE = SAMPLE_SCRIPTS[0].text;
 
-type StudioMode = "tts" | "player" | "stt" | "voices" | "dictation";
+type StudioMode = "tts" | "player" | "stt" | "voices" | "dictation" | "settings";
+type TtsTab = "tts" | "player" | "voices";
+
+const TTS_TABS: { id: TtsTab; label: string; icon: typeof Waveform }[] = [
+  { id: "tts", label: "Generate", icon: Waveform },
+  { id: "player", label: "Recents", icon: ClockCounterClockwise },
+  { id: "voices", label: "Voices", icon: MagicWand },
+];
+
+function isTtsWorkspace(mode: StudioMode): mode is TtsTab {
+  return mode === "tts" || mode === "player" || mode === "voices";
+}
 
 interface StudioShellProps {
   backendUrl: string;
@@ -166,7 +177,6 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
   const [globalBarOpen, setGlobalBarOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [managerOpen, setManagerOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [asrManagerOpen, setAsrManagerOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
@@ -724,7 +734,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       const hint =
         alts.length > 0
           ? ` Switch to ${alts.map((e) => e.display_name).join(", ")} to use this voice.`
-          : " Open Custom voices to pick a compatible engine.";
+          : " Open Voices to pick a compatible engine.";
       setError(
         `Voice "${selected.name}" isn’t supported by ${activeInfo?.display_name ?? activeEngine}.${hint}`,
       );
@@ -1142,6 +1152,9 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
     );
   }
 
+  const ttsWorkspace = isTtsWorkspace(mode);
+  const ttsTabIdx = TTS_TABS.findIndex((t) => t.id === mode);
+
   const navItems: {
     id: string;
     label: string;
@@ -1154,15 +1167,8 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       id: "tts",
       label: "Text to speech",
       icon: Waveform,
-      active: mode === "tts",
+      active: ttsWorkspace,
       onClick: () => setMode("tts"),
-    },
-    {
-      id: "player",
-      label: "Player",
-      icon: SpeakerHigh,
-      active: mode === "player",
-      onClick: () => setMode("player"),
     },
     {
       id: "stt",
@@ -1179,18 +1185,11 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       onClick: () => setMode("dictation"),
     },
     {
-      id: "voices",
-      label: "Custom voices",
-      icon: MagicWand,
-      active: mode === "voices",
-      onClick: () => setMode("voices"),
-    },
-    {
       id: "settings",
       label: "Settings",
       icon: GearSix,
-      active: settingsOpen,
-      onClick: () => setSettingsOpen(true),
+      active: mode === "settings",
+      onClick: () => setMode("settings"),
     },
   ];
 
@@ -1355,7 +1354,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           </nav>
 
           <div className="mt-auto space-y-3 pt-6">
-            {mode === "tts" ? (
+            {ttsWorkspace ? (
               <button
                 type="button"
                 onClick={() => {
@@ -1455,7 +1454,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
               </button>
             ) : null}
 
-            {mode === "stt" ? (
+            {mode === "stt" || mode === "dictation" ? (
               <button
                 type="button"
                 onClick={() => {
@@ -1468,7 +1467,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 title={
                   sttBusy
                     ? "Wait for transcription to finish"
-                    : "Change model"
+                    : "Change STT model"
                 }
               >
                 <div className="flex items-start gap-2">
@@ -1579,8 +1578,80 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             }))}
             asrLanguages={asrInfo?.languages ?? []}
           />
+        ) : mode === "settings" ? (
+          <SettingsScreen />
         ) : (
-          <>
+          <div className="col-span-2 flex min-h-0 flex-col gap-3">
+            <header className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-xl)] bg-[var(--color-surface)] px-5 py-3.5">
+              <div className="min-w-0">
+                <h1 className="text-[16px] font-semibold tracking-tight text-[var(--color-fg)]">
+                  Text to speech
+                </h1>
+                <p className="mt-0.5 text-[12px] text-[var(--color-muted)]">
+                  {mode === "player"
+                    ? "Replay and export your recent takes."
+                    : mode === "voices"
+                      ? "Manage and pick voices for generation."
+                      : "Write a script, pick a voice, and generate."}
+                </p>
+              </div>
+              <div
+                role="tablist"
+                aria-label="Text to speech tools"
+                className="relative flex w-full max-w-[360px] flex-row items-stretch rounded-[12px] bg-[var(--color-inset)] p-1 sm:w-auto sm:min-w-[320px]"
+              >
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute top-1 bottom-1 rounded-[9px] bg-[var(--color-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-[left] duration-200 ease-out"
+                  style={{
+                    left: `calc(0.25rem + ${Math.max(0, ttsTabIdx)} * ((100% - 0.5rem) / 3))`,
+                    width: "calc((100% - 0.5rem) / 3)",
+                  }}
+                />
+                {TTS_TABS.map(({ id, label, icon: Icon }) => {
+                  const active = mode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setMode(id)}
+                      className={cn(
+                        "relative z-[1] flex min-w-0 flex-1 flex-row items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-2 text-[12px] font-medium transition-colors",
+                        active
+                          ? "text-[var(--color-fg)]"
+                          : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+                      )}
+                    >
+                      <Icon size={14} weight={active ? "fill" : "regular"} />
+                      <span>{label}</span>
+                      {id === "player" && takes.length > 0 ? (
+                        <span
+                          className={cn(
+                            "ml-0.5 rounded-full px-1.5 py-px font-mono text-[10px] tabular-nums",
+                            active
+                              ? "bg-[var(--color-inset)] text-[var(--color-muted)]"
+                              : "bg-[var(--color-surface)] text-[var(--color-faint)]",
+                          )}
+                        >
+                          {takes.length}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </header>
+
+            <div
+              className={cn(
+                "grid min-h-0 flex-1 gap-3",
+                mode === "voices"
+                  ? "grid-cols-1"
+                  : "grid-cols-[minmax(0,1fr)_300px]",
+              )}
+            >
         {/* —— Center editor —— */}
         <section className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
           {mode === "tts" ? (
@@ -1696,7 +1767,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                   title: "Voice selected",
                   body: switchToEngine
                     ? "Switched engine and selected voice."
-                    : "Ready in Text to speech.",
+                    : "Ready to generate.",
                   tone: "success",
                 });
               }}
@@ -1705,7 +1776,8 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           ) : null}
         </section>
 
-        {/* —— Right: voices (TTS) or recent (Player) —— */}
+        {/* —— Right: voice library (Generate) or takes (Recents) —— */}
+        {mode !== "voices" ? (
         <div className="flex min-h-0 flex-col gap-3">
         <aside className="flex min-h-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
           {mode === "player" ? (
@@ -1718,39 +1790,22 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
               onDelete={requestDeleteTake}
               onGoGenerate={() => setMode("tts")}
             />
-          ) : mode === "voices" ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="mb-3 text-[13px] font-medium text-[var(--color-fg)]">
-                Tips
-              </div>
-              <div className="space-y-3 overflow-auto text-[12px] leading-relaxed text-[var(--color-muted)]">
-                <p>
-                  Use <span className="text-[var(--color-fg)]">1–60 seconds</span> of
-                  clean, single-speaker speech. Avoid music, noise, and
-                  overlapping voices.
-                </p>
-                <p>
-                  Built-in <span className="text-[var(--color-fg)]">Library</span>{" "}
-                  samples are protected. Only voices you upload or record can be
-                  deleted.
-                </p>
-                <p>
-                  Works with cloning engines: VibeVoice, Chatterbox, OmniVoice,
-                  and VoxCPM. Kokoro / Qwen use their own built-in speakers.
-                </p>
-                <Button
-                  variant="secondary"
-                  className="w-full"
-                  onClick={() => setMode("tts")}
-                >
-                  Back to Text to speech
-                </Button>
-              </div>
-            </div>
           ) : (
             <>
-          <div className="mb-3 text-[13px] font-medium text-[var(--color-fg)]">
-            Voice library
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="text-[13px] font-medium text-[var(--color-fg)]">
+              Voice library
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setMode("voices")}
+              className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)] disabled:opacity-40"
+              title="Manage custom voices"
+            >
+              <MagicWand size={12} />
+              Manage
+            </button>
           </div>
 
           <div
@@ -2088,7 +2143,9 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           />
         ) : null} */}
         </div>
-          </>
+        ) : null}
+            </div>
+          </div>
         )}
       </div>
 
@@ -2157,11 +2214,6 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         onClose={() => setManagerOpen(false)}
         onSwitch={switchEngine}
         onOpenDownloads={openDownloads}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
       />
 
       <AsrManager

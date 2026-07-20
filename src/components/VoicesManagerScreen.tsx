@@ -262,10 +262,8 @@ export function VoicesManagerScreen({
           <h1 className="text-[22px] font-semibold tracking-tight text-[var(--color-fg)]">
             Voices
           </h1>
-          <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-[var(--color-muted)]">
-            Clone library and your uploads for VibeVoice / Chatterbox /
-            OmniVoice / VoxCPM, plus Kokoro and Qwen speaker samples you can
-            preview and download. Built-in library stays protected.
+          <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-muted)]">
+            Preview library voices, add your own, and pick one to generate with.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

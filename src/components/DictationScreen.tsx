@@ -247,7 +247,7 @@ export function DictationScreen({
 
       <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--color-border)] p-5">
         {tab === "home" ? (
-          <div className="mx-auto flex max-w-3xl flex-col gap-5">
+          <div className="flex flex-col gap-5">
             <div>
               <p className="text-[13px] text-[var(--color-muted)]">{greeting()}</p>
               <p className="mt-1 text-[15px] text-[var(--color-fg)]">
@@ -322,7 +322,7 @@ export function DictationScreen({
         ) : null}
 
         {tab === "history" ? (
-          <div className="mx-auto flex max-w-3xl flex-col gap-4">
+          <div className="flex flex-col gap-4">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-[200px] flex-1">
                 <MagnifyingGlass
@@ -429,7 +429,7 @@ export function DictationScreen({
         ) : null}
 
         {tab === "dictionary" ? (
-          <div className="mx-auto flex max-w-3xl flex-col gap-6">
+          <div className="flex flex-col gap-6">
             <div>
               <h3 className="text-[14px] font-medium text-[var(--color-fg)]">
                 Boost words
@@ -564,7 +564,7 @@ export function DictationScreen({
         ) : null}
 
         {tab === "settings" ? (
-          <div className="mx-auto flex max-w-xl flex-col gap-4">
+          <div className="flex flex-col gap-4">
             <label className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
               <span className="text-[13px] text-[var(--color-fg)]">
                 Enable global dictation

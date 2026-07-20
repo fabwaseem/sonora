@@ -82,18 +82,18 @@ class Settings(BaseSettings):
     models_dir: Path = BACKEND_ROOT / "models"
 
     # Limits
-    max_text_chars: int = 5000
-    synth_timeout_s: int = 600
+    max_text_chars: int = 50000
+    synth_timeout_s: int = 1800
 
     # Speech-to-text (Whisper family). Not a TTS engine — see services/transcribe.py.
     # Catalog keys: whisper-tiny | whisper-small | whisper-turbo | whisper-distil | whisper-large-v3
     asr_default_engine: str = "whisper-turbo"
     # Legacy HF id override (unused when AsrEngineManager catalog is active).
     asr_model_id: str = "openai/whisper-large-v3-turbo"
-    # Higher default so short phone/camera videos fit; override via ASR_MAX_UPLOAD_MB.
-    asr_max_upload_mb: int = 500
-    asr_max_duration_sec: int = 3600
-    asr_timeout_s: int = 1800
+    # Large enough for long phone/camera videos; override via ASR_MAX_UPLOAD_MB.
+    asr_max_upload_mb: int = 10240
+    asr_max_duration_sec: int = 14400
+    asr_timeout_s: int = 7200
 
     # Generation defaults
     default_cfg_scale: float = 1.3

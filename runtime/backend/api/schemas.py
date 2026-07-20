@@ -225,7 +225,7 @@ class AsrStatusResponse(BaseModel):
     downloaded: bool
     partial: bool = False
     languages: list[EngineLanguageModel] = []
-    max_upload_mb: int = 500
+    max_upload_mb: int = 10240
     max_duration_sec: int = 3600
     supported_formats: list[str] = []
     video_formats: list[str] = []

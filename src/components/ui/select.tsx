@@ -48,6 +48,17 @@ const SIZE: Record<NonNullable<SelectProps["size"]>, string> = {
 const GAP = 6;
 const VIEW_PAD = 8;
 const MAX_MENU_H = 240;
+/** Native-like typeahead reset window (ms). */
+const TYPEAHEAD_RESET_MS = 600;
+
+function isTypeaheadChar(key: string): boolean {
+  // Single printable character (letters, digits, punctuation) — not Space (confirm).
+  return key.length === 1 && key !== " " && !/[\x00-\x1F\x7F]/.test(key);
+}
+
+function optionSearchText(opt: SelectOption): string {
+  return opt.label.trim().toLowerCase();
+}
 
 type MenuPos = {
   left: number;
@@ -109,9 +120,13 @@ export function Select({
   const listId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const typeaheadRef = useRef({ query: "", at: 0 });
+  const activeIndexRef = useRef(-1);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [pos, setPos] = useState<MenuPos | null>(null);
+
+  activeIndexRef.current = activeIndex;
 
   const selected = useMemo(
     () => options.find((o) => o.value === value) ?? null,
@@ -130,11 +145,13 @@ export function Select({
     setOpen(false);
     setActiveIndex(-1);
     setPos(null);
+    typeaheadRef.current = { query: "", at: 0 };
   }, []);
 
   const openMenu = useCallback(() => {
     if (disabled) return;
     setOpen(true);
+    typeaheadRef.current = { query: "", at: 0 };
     const current = options.findIndex((o) => o.value === value && !o.disabled);
     setActiveIndex(current >= 0 ? current : (enabledIndexes[0] ?? -1));
   }, [disabled, enabledIndexes, options, value]);
@@ -145,6 +162,72 @@ export function Select({
       close();
     },
     [close, onChange],
+  );
+
+  /** Jump to / cycle options by typed characters (native `<select>` behavior). */
+  const typeahead = useCallback(
+    (key: string): boolean => {
+      if (!isTypeaheadChar(key) || !enabledIndexes.length) return false;
+
+      const now = performance.now();
+      const state = typeaheadRef.current;
+      const ch = key.toLowerCase();
+
+      if (now - state.at > TYPEAHEAD_RESET_MS) {
+        state.query = "";
+      }
+      state.at = now;
+
+      // Same letter again within the window → cycle to the next match (native).
+      const repeating = state.query.length === 1 && state.query === ch;
+      if (repeating) {
+        // keep single-char query
+      } else {
+        state.query += ch;
+      }
+
+      const query = repeating ? ch : state.query;
+      const current = activeIndexRef.current;
+      const startFrom = repeating
+        ? Math.max(0, enabledIndexes.indexOf(current))
+        : -1;
+
+      let found = -1;
+      const n = enabledIndexes.length;
+      for (let step = 1; step <= n; step++) {
+        const posIdx = (startFrom + step) % n;
+        const optIdx = enabledIndexes[posIdx]!;
+        if (optionSearchText(options[optIdx]!).startsWith(query)) {
+          found = optIdx;
+          break;
+        }
+      }
+
+      // No prefix match for multi-char buffer — fall back to this key alone.
+      if (found < 0 && !repeating && state.query.length > 1) {
+        state.query = ch;
+        for (let step = 1; step <= n; step++) {
+          const posIdx = (startFrom + step) % n;
+          const optIdx = enabledIndexes[posIdx]!;
+          if (optionSearchText(options[optIdx]!).startsWith(ch)) {
+            found = optIdx;
+            break;
+          }
+        }
+      }
+
+      if (found < 0) return true;
+
+      activeIndexRef.current = found;
+      setActiveIndex(found);
+      // Match Windows native: typing selects the option while the menu stays open.
+      const opt = options[found];
+      if (opt && !opt.disabled && opt.value !== value) {
+        onChange(opt.value);
+      }
+      return true;
+    },
+    [enabledIndexes, onChange, options, value],
   );
 
   const updatePosition = useCallback(() => {
@@ -219,16 +302,23 @@ export function Select({
       else if (e.key === "ArrowDown" && enabledIndexes.length) {
         setActiveIndex(enabledIndexes[0]!);
       }
+      return;
     }
     if (e.key === "ArrowUp" && !open) {
       e.preventDefault();
       openMenu();
+      return;
+    }
+    if (open && isTypeaheadChar(e.key)) {
+      e.preventDefault();
+      typeahead(e.key);
     }
   };
 
   const onListKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
+      typeaheadRef.current = { query: "", at: 0 };
       if (!enabledIndexes.length) return;
       const posIdx = enabledIndexes.indexOf(activeIndex);
       const nextPos =
@@ -240,11 +330,13 @@ export function Select({
     }
     if (e.key === "Home") {
       e.preventDefault();
+      typeaheadRef.current = { query: "", at: 0 };
       if (enabledIndexes[0] != null) setActiveIndex(enabledIndexes[0]);
       return;
     }
     if (e.key === "End") {
       e.preventDefault();
+      typeaheadRef.current = { query: "", at: 0 };
       const last = enabledIndexes[enabledIndexes.length - 1];
       if (last != null) setActiveIndex(last);
       return;
@@ -257,11 +349,17 @@ export function Select({
     }
     if (e.key === "Tab") {
       close();
+      return;
     }
     if (e.key === "Escape") {
       e.preventDefault();
       close();
       triggerRef.current?.focus();
+      return;
+    }
+    if (isTypeaheadChar(e.key)) {
+      e.preventDefault();
+      typeahead(e.key);
     }
   };
 

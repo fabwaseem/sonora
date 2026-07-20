@@ -55,7 +55,7 @@ class AsrService:
         engine: "AsrEngine | None" = None,
         gate: "GpuGate" = None,  # type: ignore[assignment]
         cache: "AsrCache | None" = None,
-        max_upload_mb: int = 500,
+        max_upload_mb: int = 10240,
         max_duration_sec: int = 3600,
         timeout_s: int | None = None,
         manager: "AsrEngineManager | None" = None,

@@ -86,7 +86,7 @@ class VibeVoiceEngine(Engine):
         self,
         model_id: str,
         device_request: str,
-        max_text_chars: int = 5000,
+        max_text_chars: int = 50000,
         default_cfg_scale: float = 1.3,
     ) -> None:
         self._model_manager = ModelManager(

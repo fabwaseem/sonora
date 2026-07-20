@@ -464,7 +464,7 @@ function mapAsrStatus(data: AsrStatusPayload): AsrStatus {
     downloaded: data.downloaded,
     partial: Boolean(data.partial),
     languages: data.languages ?? [],
-    maxUploadMb: data.max_upload_mb ?? 500,
+    maxUploadMb: data.max_upload_mb ?? 10240,
     maxDurationSec: data.max_duration_sec ?? 3600,
     supportedFormats: data.supported_formats ?? [],
     videoFormats: data.video_formats ?? [],

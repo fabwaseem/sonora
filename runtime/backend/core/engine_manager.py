@@ -57,7 +57,7 @@ class EngineManager:
         uploads_dir: Path,
         model_id: str,
         device_request: str,
-        max_text_chars: int = 5000,
+        max_text_chars: int = 50000,
         default_cfg_scale: float = 1.3,
         kokoro_lang_code: str = "a",
         chatterbox_model_id: str = "ResembleAI/chatterbox",
