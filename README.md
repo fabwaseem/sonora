@@ -5,6 +5,7 @@ Windows desktop app by [@fabwaseem](https://github.com/fabwaseem) — **Tauri 2*
 ## What it does
 
 - Native chrome + studio UI (TTS, player, speech-to-text, custom voices, engines)
+- **Global dictation** — tray + hotkey voice typing into any focused Windows text field
 - **First-run setup** streams live progress while it:
   1. Installs **uv** via winget (no global Python needed)
   2. Uses uv to install a managed **CPython 3.12** into the app folder
@@ -75,6 +76,23 @@ sonora/
 ## Roadmap / TODOs
 
 Planned studio features (not shown in the sidebar until they ship). Check items off as they land.
+
+### Global dictation (voice typing) — shipped baseline
+
+- [x] **Tray + close-to-tray** — app stays available from the notification area
+- [x] **Global hotkey** — configurable toggle or push-to-talk
+- [x] **Anywhere inject** — SendInput / clipboard paste into the focused field
+- [x] **Listening overlay** — bottom-center pill on the monitor with the focused window
+- [x] **Chunked Whisper dictation** — `POST /api/asr/dictate` + live delta typing
+- [x] **Settings → Dictation** — hotkey, model, language, injection, punctuation
+- [ ] **True streaming ASR** — token-level partials (faster-whisper / whisper.cpp stream)
+- [ ] **Silero / WebRTC VAD** — only burn GPU while speech is present
+- [ ] **UIA ValuePattern inject** — primary path before SendInput/clipboard
+- [ ] **Floating mic button** — optional always-on-top toggle (DictateAnywhere-style)
+- [ ] **Word corrections dictionary** — persistent find/replace after each utterance
+- [ ] **Session history** — searchable log of dictated lines
+- [ ] **Start with Windows** — autostart registry entry
+- [ ] **Per-app language profiles**
 
 ### Speech → text & understanding
 

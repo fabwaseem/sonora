@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sonora Dictation</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700&family=JetBrains+Mono:wght@500&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #121214;
+        --bg-glow: #161618;
+        --border: #2a2a2e;
+        --fg: #f4f4f5;
+        --muted: #a1a1aa;
+        --faint: #71717a;
+        --accent: #4a7fd4;
+        --accent-soft: rgba(74, 127, 212, 0.1);
+        --success: #4ade80;
+        --danger: #f87171;
+        --ease: cubic-bezier(0.16, 1, 0.3, 1);
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: transparent !important;
+        overflow: hidden;
+        font-family: Manrope, ui-sans-serif, system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+        cursor: default;
+      }
+
+      #root {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+        padding: 0 12px 12px;
+      }
+
+      #pill {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        min-width: 252px;
+        max-width: 368px;
+        height: 64px;
+        padding: 0 16px 0 12px;
+        border-radius: 20px;
+        color: var(--fg);
+        background: linear-gradient(
+          180deg,
+          color-mix(in srgb, var(--bg-glow) 90%, transparent) 0%,
+          var(--bg) 100%
+        );
+        border: 1px solid var(--border);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        overflow: hidden;
+        animation: rise-in 280ms var(--ease) both;
+      }
+
+      #pill::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+        background: linear-gradient(
+          105deg,
+          var(--accent-soft) 0%,
+          transparent 46%
+        );
+        opacity: 0;
+        transition: opacity 200ms var(--ease);
+      }
+
+      body.listening #pill::before {
+        opacity: 0.55;
+      }
+
+      body.listening #pill {
+        border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+
+      body.busy #pill {
+        border-color: color-mix(in srgb, var(--accent) 18%, var(--border));
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+
+      body.success #pill {
+        border-color: color-mix(in srgb, var(--success) 28%, var(--border));
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+
+      body.error #pill {
+        border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      }
+
+      @keyframes rise-in {
+        from {
+          opacity: 0;
+          transform: translateY(10px) scale(0.98);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+
+      #mark {
+        position: relative;
+        z-index: 1;
+        flex: none;
+        width: 36px;
+        height: 36px;
+        border-radius: 12px;
+        display: grid;
+        place-items: center;
+        background: var(--accent-soft);
+        border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+        transition:
+          background 160ms var(--ease),
+          border-color 160ms var(--ease);
+      }
+
+      body.busy #mark {
+        background: color-mix(in srgb, var(--accent) 10%, transparent);
+      }
+
+      body.success #mark {
+        background: color-mix(in srgb, var(--success) 12%, transparent);
+        border-color: color-mix(in srgb, var(--success) 28%, transparent);
+      }
+
+      body.empty #mark {
+        background: rgba(255, 255, 255, 0.04);
+        border-color: var(--border);
+      }
+
+      body.error #mark {
+        background: color-mix(in srgb, var(--danger) 12%, transparent);
+        border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+      }
+
+      #mark-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 999px;
+        background: var(--accent);
+        box-shadow: none;
+      }
+
+      body.listening #mark-dot {
+        animation: rec-pulse 1.6s var(--ease) infinite;
+      }
+
+      body:not(.listening) #mark-dot {
+        display: none;
+      }
+
+      .mark-svg {
+        display: none;
+        width: 16px;
+        height: 16px;
+        color: var(--accent);
+      }
+
+      body.busy #ico-busy {
+        display: block;
+        animation: spin 0.85s linear infinite;
+      }
+
+      body.success #ico-ok {
+        display: block;
+        color: var(--success);
+      }
+
+      body.empty #ico-empty {
+        display: block;
+        color: var(--faint);
+      }
+
+      body.error #ico-err {
+        display: block;
+        color: var(--danger);
+      }
+
+      @keyframes rec-pulse {
+        0%,
+        100% {
+          transform: scale(1);
+          opacity: 1;
+        }
+        50% {
+          transform: scale(1.12);
+          opacity: 0.7;
+        }
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      #wave {
+        position: relative;
+        z-index: 1;
+        display: none;
+        flex: none;
+        width: 108px;
+        height: 32px;
+      }
+
+      body.listening #wave {
+        display: block;
+      }
+
+      .meta {
+        position: relative;
+        z-index: 1;
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        justify-content: center;
+      }
+
+      #label {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.2;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: var(--fg);
+      }
+
+      body.busy #label,
+      body.empty #label {
+        color: var(--muted);
+      }
+
+      body.error #label {
+        color: #fda4af;
+      }
+
+      #partial {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--faint);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 176px;
+        line-height: 1.2;
+      }
+
+      #partial:empty {
+        display: none;
+      }
+
+      #timer {
+        position: relative;
+        z-index: 1;
+        display: none;
+        flex: none;
+        margin-left: 2px;
+        padding: 5px 8px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.06);
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-size: 11px;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.02em;
+        color: var(--muted);
+      }
+
+      body.listening #timer {
+        display: block;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        #pill {
+          animation: none;
+        }
+        #mark-dot,
+        #ico-busy {
+          animation: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body class="listening">
+    <div id="root">
+      <div id="pill" role="status" aria-live="polite">
+        <div id="mark">
+          <span id="mark-dot"></span>
+          <svg
+            id="ico-busy"
+            class="mark-svg"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle
+              cx="8"
+              cy="8"
+              r="6"
+              stroke="currentColor"
+              stroke-opacity="0.25"
+              stroke-width="2"
+            />
+            <path
+              d="M14 8a6 6 0 0 0-6-6"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+          <svg
+            id="ico-ok"
+            class="mark-svg"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M3.5 8.5 6.5 11.5 12.5 4.5"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <svg
+            id="ico-empty"
+            class="mark-svg"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="8" r="2.5" fill="currentColor" />
+          </svg>
+          <svg
+            id="ico-err"
+            class="mark-svg"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M8 4v5.5M8 12h.01"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </div>
+        <canvas id="wave" width="216" height="64"></canvas>
+        <div class="meta">
+          <div id="label">Listening…</div>
+          <div id="partial"></div>
+        </div>
+        <div id="timer">0:00</div>
+      </div>
+    </div>
+    <script type="module" src="/src/overlay.tsx"></script>
+  </body>
+</html>

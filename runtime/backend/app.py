@@ -98,12 +98,31 @@ def _warmup_active_engine(em: EngineManager) -> None:
         log.exception("Active engine failed to warm up; first use will retry.")
 
 
+def _warmup_active_asr(asr: AsrEngineManager) -> None:
+    """Load Whisper in the background so dictation isn't cold on first use."""
+    try:
+        asr.ensure_active_loaded()
+    except Exception:  # noqa: BLE001
+        log.exception("ASR warm-up failed; first dictation will retry.")
+
+
 def _start_background_warmup(em: EngineManager) -> threading.Thread:
     """Start _warmup_active_engine on a daemon thread and return it."""
     t = threading.Thread(
         target=_warmup_active_engine,
         args=(em,),
         name="engine-warmup",
+        daemon=True,
+    )
+    t.start()
+    return t
+
+
+def _start_background_asr_warmup(asr: AsrEngineManager) -> threading.Thread:
+    t = threading.Thread(
+        target=_warmup_active_asr,
+        args=(asr,),
+        name="asr-warmup",
         daemon=True,
     )
     t.start()
@@ -121,18 +140,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         em: EngineManager = app.state.engine_manager
+        asr_m: AsrEngineManager = app.state.asr_manager
         warmup = _start_background_warmup(em)
+        asr_warmup = _start_background_asr_warmup(asr_m)
         try:
             yield
         finally:
             # Give an in-flight warm-up a moment to settle so we don't unload
             # mid-load; if it's hung, proceed anyway (daemon thread).
             warmup.join(timeout=2.0)
+            asr_warmup.join(timeout=2.0)
             for engine in em.list_engines():
                 try:
                     engine.unload()
                 except Exception:  # noqa: BLE001
                     log.exception("Engine unload failed for %s", engine.name)
+            try:
+                asr_m.active_engine.unload()
+            except Exception:  # noqa: BLE001
+                log.exception("ASR unload failed")
 
     app = FastAPI(
         title="Multi-engine TTS API",

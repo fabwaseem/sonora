@@ -54,10 +54,38 @@ def activate_asr(body: AsrActivateBody, svc=Depends(get_asr_service)) -> AsrStat
     return AsrStatusResponse(**svc.activate(body.name))
 
 
+@router.post("/api/asr/warmup", response_model=AsrStatusResponse)
+def warmup_asr(svc=Depends(get_asr_service)) -> AsrStatusResponse:
+    """Load the active Whisper model so the first dictation isn't cold."""
+    return AsrStatusResponse(**svc.ensure_loaded())
+
+
 @router.post("/api/asr/transcribe/cancel", response_model=AsrCancelResponse)
 def cancel_transcribe(svc=Depends(get_asr_service)) -> AsrCancelResponse:
     """Cancel the in-flight transcription if one is running."""
     return AsrCancelResponse(**svc.request_cancel())
+
+
+@router.post("/api/asr/dictate", response_model=AsrTranscribeResponse)
+def dictate(
+    file: UploadFile = File(...),
+    language: str | None = Form(None),
+    prompt: str | None = Form(None),
+    svc=Depends(get_asr_service),
+) -> AsrTranscribeResponse:
+    """Short-clip dictation for global voice typing (no timestamps / cache)."""
+    suffix = Path(file.filename or "clip.wav").suffix or ".wav"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp_path = tmp.name
+        shutil.copyfileobj(file.file, tmp)
+    try:
+        result = svc.dictate_file(tmp_path, language=language, prompt=prompt)
+    finally:
+        try:
+            Path(tmp_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return AsrTranscribeResponse(**result.__dict__)
 
 
 @router.post("/api/asr/transcribe", response_model=AsrTranscribeResponse)

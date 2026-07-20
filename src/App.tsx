@@ -8,6 +8,7 @@ import {
 import { StudioShell } from "@/components/StudioShell";
 import { UpdateChecker } from "@/components/UpdateChecker";
 import { api, type SetupEvent } from "@/lib/api";
+import { dictation } from "@/lib/dictation";
 
 type Phase = "boot" | "setup" | "starting" | "ready" | "error";
 
@@ -243,6 +244,15 @@ export default function App() {
     setError(null);
     void startSetup({ reset: true });
   }, [startSetup]);
+
+  useEffect(() => {
+    if (phase !== "ready") return;
+    dictation.setBackendUrl(backendUrl);
+    void dictation.init();
+    return () => {
+      void dictation.dispose();
+    };
+  }, [phase, backendUrl]);
 
   return (
     <div className="flex h-full flex-col">

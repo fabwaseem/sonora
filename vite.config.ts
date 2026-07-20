@@ -13,6 +13,14 @@ export default defineConfig(async () => ({
     },
   },
   clearScreen: false,
+  build: {
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, "index.html"),
+        overlay: path.resolve(__dirname, "overlay.html"),
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,
@@ -27,9 +35,6 @@ export default defineConfig(async () => ({
     watch: {
       ignored: ["**/src-tauri/**", "**/runtime/**"],
     },
-    // Same-origin /api in dev avoids Chromium Private Network Access
-    // preflights to 127.0.0.1 (still requires allow_private_network on
-    // the backend for production / direct fetches).
     proxy: {
       "/api": {
         target: "http://127.0.0.1:8880",

@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from . import AsrEngine, AsrRequest, AsrResult, AsrSegment
+from .hallucinations import scrub_hallucinations
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,12 @@ MODEL_ID = "openai/whisper-large-v3-turbo"
 _SAMPLE_RATE = 16000
 _CHUNK_LENGTH_S = 30      # Whisper's training window
 _STRIDE_LENGTH_S = 5      # overlap so words on a boundary aren't lost
+
+# Dictation: skip Whisper on near-silence (classic source of "thank you").
+_DICTATE_RMS_MIN = 0.012
+_DICTATE_SPEECH_FRAME = 0.018
+_DICTATE_MIN_SPEECH_RATIO = 0.08
+_DICTATE_MIN_SPEECH_SEC = 0.22
 
 
 def _lang_from_token(token: str | None) -> str:
@@ -212,6 +219,25 @@ class WhisperEngine(AsrEngine):
             tokens = self._model.detect_language(input_features=feats.input_features)
         return _lang_from_token(self._processor.tokenizer.decode(tokens[0]))
 
+    @staticmethod
+    def _speech_stats(wav) -> tuple[float, float]:
+        """Return (rms, fraction of frames above speech threshold)."""
+        import numpy as np
+
+        if wav is None or len(wav) == 0:
+            return 0.0, 0.0
+        x = np.asarray(wav, dtype=np.float32)
+        rms = float(np.sqrt(np.mean(np.square(x))) + 1e-12)
+        # ~20 ms frames at 16 kHz
+        frame = 320
+        if len(x) < frame:
+            return rms, 1.0 if rms >= _DICTATE_SPEECH_FRAME else 0.0
+        n = len(x) // frame
+        framed = x[: n * frame].reshape(n, frame)
+        energies = np.sqrt(np.mean(np.square(framed), axis=1) + 1e-12)
+        ratio = float(np.mean(energies >= _DICTATE_SPEECH_FRAME))
+        return rms, ratio
+
     def transcribe(self, req: AsrRequest) -> AsrResult:
         if not self.is_loaded():
             self.load()
@@ -219,22 +245,73 @@ class WhisperEngine(AsrEngine):
 
         wav, _ = librosa.load(req.audio_path, sr=_SAMPLE_RATE, mono=True)
         duration = len(wav) / float(_SAMPLE_RATE)
+        rms, speech_ratio = self._speech_stats(wav)
+        speech_sec = duration * speech_ratio
+
+        # Live dictation: never run Whisper on empty/quiet clips — that is what
+        # produces repeated "Thank you." / "Thanks for watching." hallucinations.
+        if req.dictate and (
+            rms < _DICTATE_RMS_MIN
+            or speech_ratio < _DICTATE_MIN_SPEECH_RATIO
+            or speech_sec < _DICTATE_MIN_SPEECH_SEC
+        ):
+            return AsrResult(
+                text="",
+                language=(req.language or "").strip().lower() or "",
+                duration_sec=duration,
+                inference_ms=0,
+                segments=[],
+            )
 
         language = (req.language or "").strip().lower()
         if not language or language == "auto":
             language = self._detect_language(wav)
 
+        # Keep generate_kwargs minimal — temperature tuples / forced timestamps
+        # have crashed transformers Whisper with
+        # `forward() got an unexpected keyword argument 'input_ids'`.
+        generate_kwargs: dict[str, Any] = {
+            "task": "transcribe",
+            "language": language or None,
+        }
+        prompt = (req.prompt or "").strip()
+        if prompt and self._processor is not None:
+            try:
+                generate_kwargs["prompt_ids"] = self._processor.get_prompt_ids(
+                    prompt[:800]
+                )
+            except Exception:  # noqa: BLE001
+                log.debug("whisper prompt_ids unavailable", exc_info=True)
+
         t0 = time.perf_counter()
-        out = self._pipe(
-            wav.copy(),  # the pipeline mutates its input buffer in-place
-            return_timestamps=bool(req.timestamps),
-            generate_kwargs={"task": "transcribe", "language": language or None},
-        )
+        try:
+            out = self._pipe(
+                wav.copy(),  # the pipeline mutates its input buffer in-place
+                return_timestamps=bool(req.timestamps),
+                generate_kwargs=generate_kwargs,
+            )
+        except TypeError as exc:
+            # Rare transformers/pipeline mismatch — retry once with bare kwargs.
+            log.warning("whisper pipe failed (%s); retrying plain generate", exc)
+            out = self._pipe(
+                wav.copy(),
+                return_timestamps=False,
+                generate_kwargs={
+                    "task": "transcribe",
+                    "language": language or None,
+                },
+            )
         inference_ms = int((time.perf_counter() - t0) * 1000)
 
-        segments = _chunks_to_segments(out.get("chunks")) if req.timestamps else []
+        text = (out.get("text") or "").strip()
+        if req.dictate:
+            text = scrub_hallucinations(text, speech_ratio=speech_ratio)
+
+        segments = (
+            _chunks_to_segments(out.get("chunks")) if req.timestamps else []
+        )
         return AsrResult(
-            text=(out.get("text") or "").strip(),
+            text=text,
             language=language,
             duration_sec=duration,
             inference_ms=inference_ms,

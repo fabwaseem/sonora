@@ -30,11 +30,17 @@ class AsrRequest:
 
     `audio_path` always points at 16 kHz mono audio — AsrService does the
     decode/resample so engines never deal with arbitrary containers.
+
+    `dictate` enables a short-clip path: energy gate, anti-hallucination
+    scrubbing, and generation kwargs tuned for live voice typing.
     """
 
     audio_path: str
     language: str | None = None   # None or "auto" => detect
     timestamps: bool = False
+    dictate: bool = False
+    # Optional Whisper initial prompt (dictionary boost words).
+    prompt: str | None = None
 
 
 @dataclass

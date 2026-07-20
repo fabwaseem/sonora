@@ -1,0 +1,238 @@
+/** Preferences for global voice typing (dictation). */
+
+export type DictationMode = "toggle" | "ptt";
+export type InjectMethod = "auto" | "unicode" | "clipboard";
+
+export interface DictationPrefs {
+  enabled: boolean;
+  /** Tauri global-shortcut string, e.g. CommandOrControl+Shift+Space */
+  hotkey: string;
+  mode: DictationMode;
+  /** ASR engine catalog key, or "" to use active studio model */
+  model: string;
+  language: string;
+  injectMethod: InjectMethod;
+  /** Require an editable-looking focus target before listening */
+  requireTextFocus: boolean;
+  soundFeedback: boolean;
+  autoPunctuation: boolean;
+  autoCapitalize: boolean;
+  /** Strip um/uh/erm filler words */
+  removeFillers: boolean;
+  /** Boundary-safe "new line" / "new paragraph" / "bullet point" */
+  spokenCommands: boolean;
+  /** Seconds of silence before auto-stop (0 = off) */
+  silenceTimeoutSec: number;
+  /** Max seconds per session */
+  maxSeconds: number;
+  /** How often to re-transcribe while speaking (ms) */
+  chunkMs: number;
+  closeToTray: boolean;
+}
+
+const KEY = "vs.dictation.prefs";
+
+export const DEFAULT_DICTATION_PREFS: DictationPrefs = {
+  enabled: true,
+  hotkey: "CommandOrControl+Shift+Space",
+  mode: "toggle",
+  model: "",
+  language: "",
+  injectMethod: "auto",
+  requireTextFocus: true,
+  soundFeedback: true,
+  autoPunctuation: true,
+  autoCapitalize: true,
+  removeFillers: true,
+  spokenCommands: true,
+  silenceTimeoutSec: 0,
+  maxSeconds: 60,
+  chunkMs: 2000,
+  closeToTray: true,
+};
+
+export function readDictationPrefs(): DictationPrefs {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return { ...DEFAULT_DICTATION_PREFS };
+    const parsed = JSON.parse(raw) as Partial<DictationPrefs>;
+    return { ...DEFAULT_DICTATION_PREFS, ...parsed };
+  } catch {
+    return { ...DEFAULT_DICTATION_PREFS };
+  }
+}
+
+export function writeDictationPrefs(prefs: DictationPrefs): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(prefs));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Spoken punctuation → symbols (applied before inject). */
+export function applySpokenPunctuation(text: string): string {
+  let t = text;
+  const rules: [RegExp, string][] = [
+    [/\bnew paragraph\b/gi, "\n\n"],
+    [/\bnew line\b/gi, "\n"],
+    [/\bfull stop\b/gi, "."],
+    [/\bperiod\b/gi, "."],
+    [/\bcomma\b/gi, ","],
+    [/\bquestion mark\b/gi, "?"],
+    [/\bexclamation mark\b/gi, "!"],
+    [/\bsemicolon\b/gi, ";"],
+    [/\bcolon\b/gi, ":"],
+    [/\bdash\b/gi, "—"],
+    [/\bellipsis\b/gi, "…"],
+    [/\bopen quote\b/gi, "“"],
+    [/\bclose quote\b/gi, "”"],
+  ];
+  for (const [re, rep] of rules) t = t.replace(re, rep);
+  return t.replace(/[ \t]+\n/g, "\n").replace(/\n[ \t]+/g, "\n");
+}
+
+export function applyAutoCapitalize(text: string): string {
+  return text.replace(/(^|[.!?]\s+)([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase());
+}
+
+function normalizePhrase(text: string): string {
+  return text
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/['']/g, "'")
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** YouTube / subtitle junk — never inject as voice typing. */
+const HARD_HALLUCINATIONS = new Set([
+  "thanks for watching",
+  "thank you for watching",
+  "thanks for listening",
+  "thank you for listening",
+  "please subscribe",
+  "like and subscribe",
+  "subscribe",
+  "subtitles by the amara org community",
+  "subtitles by the amara.org community",
+  "we'll be right back",
+  "see you next time",
+  "ご視聴ありがとうございました",
+  "구독과 좋아요 부탁드려요",
+  "谢谢观看",
+  "感谢观看",
+  "gracias por ver",
+  "merci d avoir regarde",
+  "danke fur das zuschauen",
+  "شكرا للمشاهدة",
+  "देखने के लिए धन्यवाद",
+  "دیکھنے کے لیے شکریہ",
+]);
+
+/** Common silence fillers — drop when audio looks quiet. */
+const SOFT_HALLUCINATIONS = new Set([
+  "thank you",
+  "thanks",
+  "you",
+  "bye",
+  "goodbye",
+  "okay",
+  "ok",
+  "oh",
+  "uh",
+  "um",
+  "hmm",
+  "ah",
+  "so",
+  "the",
+  "ありがとう",
+  "ありがとうございます",
+  "감사합니다",
+  "谢谢",
+  "شكرا",
+  "धन्यवाद",
+  "شکریہ",
+  "gracias",
+  "merci",
+  "danke",
+]);
+
+/**
+ * Strip Whisper non-speech hallucinations before typing.
+ * Soft phrases (esp. "thank you") are removed when speechRatio is low.
+ */
+export function scrubDictationText(
+  text: string,
+  speechRatio = 1,
+): string {
+  let t = (text || "").trim();
+  if (!t) return "";
+  const norm = normalizePhrase(t);
+  if (!norm) return "";
+  if (HARD_HALLUCINATIONS.has(norm)) return "";
+  if (speechRatio < 0.28 && SOFT_HALLUCINATIONS.has(norm)) return "";
+  // Trailing YouTube outros glued onto real speech.
+  for (const phrase of HARD_HALLUCINATIONS) {
+    if (phrase.length < 12) continue;
+    if (norm.endsWith(phrase) || norm.endsWith(` ${phrase}`)) {
+      const re = new RegExp(
+        `[\\s.,;:!?…]*${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s.,;:!?…]*$`,
+        "i",
+      );
+      t = t.replace(re, "").trim();
+      break;
+    }
+  }
+  return t;
+}
+
+/** True when a delta alone is a known hallucination (never type it). */
+export function isHallucinationDelta(delta: string, speechRatio = 1): boolean {
+  const norm = normalizePhrase(delta);
+  if (!norm) return true;
+  if (HARD_HALLUCINATIONS.has(norm)) return true;
+  if (SOFT_HALLUCINATIONS.has(norm) && speechRatio < 0.35) return true;
+  // Bare "thank you" injected mid-utterance is almost always Whisper on pause.
+  if (norm === "thank you" || norm === "thanks") return true;
+  return false;
+}
+
+/**
+ * Diff previous full transcript vs next; return ONLY new words to type.
+ * Never re-injects earlier words when Whisper rewrites capitalization/punctuation.
+ */
+export function transcriptDelta(prev: string, next: string): string {
+  const a = prev.trimEnd();
+  const b = next.trim();
+  if (!b) return "";
+  if (!a) return b;
+
+  if (b.startsWith(a)) {
+    return b.slice(a.length).replace(/^\s+/, (m) => (m.length ? " " : ""));
+  }
+  if (b.toLowerCase().startsWith(a.toLowerCase())) {
+    // Same text with different casing on the shared prefix — only type the tail.
+    return b.slice(a.length).replace(/^\s+/, (m) => (m.length ? " " : ""));
+  }
+
+  const norm = (w: string) =>
+    w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase();
+
+  const aw = a.split(/\s+/).filter(Boolean);
+  const bw = b.split(/\s+/).filter(Boolean);
+  let i = 0;
+  while (i < aw.length && i < bw.length && norm(aw[i]!) === norm(bw[i]!)) {
+    i += 1;
+  }
+
+  // No overlap: Whisper rewrote the start (or user cleared). Do not dump the
+  // whole transcript again — wait for a fresh utterance / buffer reset.
+  if (i === 0) return "";
+
+  const rest = bw.slice(i).join(" ");
+  if (!rest) return "";
+  return ` ${rest}`;
+}

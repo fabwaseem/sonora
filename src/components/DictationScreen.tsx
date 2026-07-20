@@ -1,0 +1,675 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  BookOpenText,
+  ClockCounterClockwise,
+  Export,
+  GearSix,
+  MagnifyingGlass,
+  Plus,
+  Trash,
+  Waveform,
+} from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
+import { HotkeyCapture } from "@/components/HotkeyCapture";
+import { Select } from "@/components/ui/select";
+import { dictation } from "@/lib/dictation";
+import { type DictationPrefs } from "@/lib/dictationPrefs";
+import {
+  clearHistory,
+  computeStats,
+  deleteHistoryEntry,
+  DICTATION_STORE_EVENT,
+  historyToCsv,
+  historyToTxt,
+  readDictionary,
+  readHistory,
+  writeDictionary,
+  type DictationDictionary,
+  type DictationHistoryEntry,
+  type DictationStats,
+} from "@/lib/dictationStore";
+import { cn } from "@/lib/utils";
+
+type Tab = "home" | "history" | "dictionary" | "settings";
+
+const TABS: { id: Tab; label: string; icon: typeof Waveform }[] = [
+  { id: "home", label: "Home", icon: Waveform },
+  { id: "history", label: "History", icon: ClockCounterClockwise },
+  { id: "dictionary", label: "Dictionary", icon: BookOpenText },
+  { id: "settings", label: "Settings", icon: GearSix },
+];
+
+interface DictationScreenProps {
+  asrModels?: { name: string; display_name: string; downloaded: boolean }[];
+  asrLanguages?: { code: string; label?: string; name?: string }[];
+}
+
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 12) return "Good morning";
+  if (h < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+function relativeTime(ts: number): string {
+  const s = Math.round((Date.now() - ts) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+function WeekChart({ last7 }: { last7: DictationStats["last7"] }) {
+  const max = Math.max(1, ...last7.map((d) => d.words));
+  return (
+    <div className="flex h-28 items-end gap-2">
+      {last7.map((d) => (
+        <div key={d.day} className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
+          <div className="flex h-20 w-full items-end justify-center">
+            <div
+              className="w-full max-w-[28px] rounded-t-md bg-[var(--color-accent)]/80 transition-[height]"
+              style={{ height: `${Math.max(4, (d.words / max) * 100)}%` }}
+              title={`${d.words} words`}
+            />
+          </div>
+          <span className="text-[10px] text-[var(--color-faint)]">{d.day}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function DictationScreen({
+  asrModels = [],
+  asrLanguages = [],
+}: DictationScreenProps) {
+  const [tab, setTab] = useState<Tab>("home");
+  const [prefs, setPrefs] = useState<DictationPrefs>(() => dictation.getPrefs());
+  const [history, setHistory] = useState<DictationHistoryEntry[]>(() =>
+    readHistory(),
+  );
+  const [dict, setDict] = useState<DictationDictionary>(() => readDictionary());
+  const [query, setQuery] = useState("");
+  const [boostInput, setBoostInput] = useState("");
+  const [fromInput, setFromInput] = useState("");
+  const [toInput, setToInput] = useState("");
+  const [status, setStatus] = useState(() => dictation.getStatus());
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  useEffect(() => {
+    return dictation.subscribe(setStatus);
+  }, []);
+
+  useEffect(() => {
+    const sync = () => {
+      setHistory(readHistory());
+      setDict(readDictionary());
+      setPrefs(dictation.getPrefs());
+    };
+    window.addEventListener(DICTATION_STORE_EVENT, sync);
+    const onFocus = () => setPrefs(dictation.getPrefs());
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener(DICTATION_STORE_EVENT, sync);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+
+  // Keep header badge in sync with live dictation status / prefs.
+  useEffect(() => {
+    setPrefs(dictation.getPrefs());
+  }, [status.phase]);
+
+  const stats = useMemo(() => computeStats(history), [history]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return history;
+    return history.filter(
+      (e) =>
+        e.text.toLowerCase().includes(q) ||
+        e.app.toLowerCase().includes(q) ||
+        e.status.includes(q),
+    );
+  }, [history, query]);
+
+  const patch = (partial: Partial<DictationPrefs>) => {
+    const next = { ...prefs, ...partial };
+    setPrefs(next);
+    dictation.updatePrefs(next);
+  };
+
+  const saveDict = (next: DictationDictionary) => {
+    const written = writeDictionary(next);
+    setDict(written);
+    dictation.refreshDictionary();
+  };
+
+  const exportHistory = (kind: "txt" | "csv") => {
+    const body = kind === "csv" ? historyToCsv(history) : historyToTxt(history);
+    const blob = new Blob([body], {
+      type: kind === "csv" ? "text/csv;charset=utf-8" : "text/plain;charset=utf-8",
+    });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `sonora-dictation.${kind}`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  const modelOptions = [
+    { value: "", label: "Active studio model" },
+    ...asrModels
+      .filter((m) => m.downloaded)
+      .map((m) => ({ value: m.name, label: m.display_name })),
+  ];
+
+  const langOptions = [
+    { value: "", label: "Auto-detect (all languages)" },
+    ...(asrLanguages.length
+      ? asrLanguages.map((l) => ({
+          value: l.code,
+          label: l.label || l.name || l.code,
+        }))
+      : [
+          { value: "en", label: "English" },
+          { value: "ur", label: "Urdu" },
+          { value: "hi", label: "Hindi" },
+        ]),
+  ];
+
+  const activeIdx = TABS.findIndex((t) => t.id === tab);
+
+  return (
+    <section className="col-span-2 flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)]">
+      <header className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-3">
+        <div>
+          <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-fg)]">
+            Dictation
+          </h1>
+          <p className="mt-0.5 text-[12px] text-[var(--color-muted)]">
+            Global voice typing — speak anywhere Windows is focused.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={prefs.enabled}
+          title={prefs.enabled ? "Disable dictation" : "Enable dictation"}
+          onClick={() => patch({ enabled: !prefs.enabled })}
+          className={cn(
+            "rounded-full px-3 py-1.5 text-[11px] font-medium transition-colors",
+            prefs.enabled
+              ? "bg-[var(--color-success)]/15 text-[var(--color-success)] hover:bg-[var(--color-success)]/25"
+              : "bg-[var(--color-inset)] text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]",
+          )}
+        >
+          {prefs.enabled ? "Enabled" : "Disabled"}
+        </button>
+      </header>
+
+      <div className="px-5 pb-3">
+        <div
+          role="tablist"
+          className="relative flex w-full flex-row items-stretch rounded-[12px] bg-[var(--color-inset)] p-1"
+        >
+          <div
+            aria-hidden
+            className="pointer-events-none absolute top-1 bottom-1 rounded-[9px] bg-[var(--color-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-[left] duration-200 ease-out"
+            style={{
+              left: `calc(0.25rem + ${activeIdx} * ((100% - 0.5rem) / 4))`,
+              width: "calc((100% - 0.5rem) / 4)",
+            }}
+          />
+          {TABS.map(({ id, label, icon: Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTab(id)}
+                className={cn(
+                  "relative z-[1] flex min-w-0 flex-1 flex-row items-center justify-center gap-1.5 rounded-[9px] px-2 py-2 text-[12px] font-medium transition-colors",
+                  active
+                    ? "text-[var(--color-fg)]"
+                    : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+                )}
+              >
+                <Icon size={14} weight={active ? "fill" : "regular"} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--color-border)] p-5">
+        {tab === "home" ? (
+          <div className="mx-auto flex max-w-3xl flex-col gap-5">
+            <div>
+              <p className="text-[13px] text-[var(--color-muted)]">{greeting()}</p>
+              <p className="mt-1 text-[15px] text-[var(--color-fg)]">
+                Hold or tap{" "}
+                <kbd className="rounded-md border border-[var(--color-border)] bg-[var(--color-inset)] px-1.5 py-0.5 font-mono text-[12px]">
+                  {prefs.hotkey.replace("CommandOrControl", "Ctrl")}
+                </kbd>{" "}
+                to dictate into any text field.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {[
+                { n: stats.totalWords.toLocaleString(), c: "words dictated" },
+                { n: String(stats.sessions), c: "dictations" },
+                { n: String(stats.avgWpm), c: "avg words/min" },
+                { n: String(stats.streak), c: "day streak" },
+              ].map((s) => (
+                <div
+                  key={s.c}
+                  className="rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3"
+                >
+                  <div className="text-[22px] font-semibold tracking-tight text-[var(--color-fg)]">
+                    {s.n}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--color-muted)]">
+                    {s.c}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] p-4">
+              <div className="mb-3 flex items-baseline justify-between">
+                <h3 className="text-[13px] font-medium text-[var(--color-fg)]">
+                  Last 7 days
+                </h3>
+                <span className="text-[11px] text-[var(--color-faint)]">
+                  ~{stats.savedMin} min saved vs typing
+                </span>
+              </div>
+              <WeekChart last7={stats.last7} />
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-[13px] font-medium text-[var(--color-fg)]">
+                Recent
+              </h3>
+              {history.length === 0 ? (
+                <p className="text-[13px] text-[var(--color-muted)]">
+                  No dictations yet. Press your hotkey and speak.
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {history.slice(0, 5).map((e) => (
+                    <li
+                      key={e.id}
+                      className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5"
+                    >
+                      <p className="line-clamp-2 text-[13px] text-[var(--color-fg)]">
+                        {e.text}
+                      </p>
+                      <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                        {relativeTime(e.ts)} · {e.words} words · {e.status}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {tab === "history" ? (
+          <div className="mx-auto flex max-w-3xl flex-col gap-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px] flex-1">
+                <MagnifyingGlass
+                  size={14}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
+                />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search history…"
+                  className="h-9 w-full rounded-[10px] border border-[var(--color-border)] bg-[var(--color-inset)] pl-8 pr-3 text-[13px] outline-none"
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => exportHistory("txt")}
+              >
+                <Export size={14} />
+                TXT
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => exportHistory("csv")}
+              >
+                <Export size={14} />
+                CSV
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  if (confirm("Clear all dictation history?")) {
+                    clearHistory();
+                    setHistory([]);
+                  }
+                }}
+              >
+                <Trash size={14} />
+                Clear
+              </Button>
+            </div>
+            {filtered.length === 0 ? (
+              <p className="text-[13px] text-[var(--color-muted)]">No entries.</p>
+            ) : (
+              <ul className="flex flex-col gap-2">
+                {filtered.map((e) => (
+                  <li
+                    key={e.id}
+                    className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)]"
+                  >
+                    <button
+                      type="button"
+                      className="w-full px-3.5 py-2.5 text-left"
+                      onClick={() =>
+                        setExpanded((id) => (id === e.id ? null : e.id))
+                      }
+                    >
+                      <p
+                        className={cn(
+                          "text-[13px] text-[var(--color-fg)]",
+                          expanded !== e.id && "line-clamp-2",
+                        )}
+                      >
+                        {e.text}
+                      </p>
+                      <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                        {relativeTime(e.ts)} · {e.words} words
+                        {e.wpm ? ` · ${e.wpm} wpm` : ""} · {e.status}
+                      </p>
+                    </button>
+                    <div className="flex justify-end gap-1 border-t border-[var(--color-border)] px-2 py-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(e.text);
+                        }}
+                      >
+                        Copy
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          deleteHistoryEntry(e.id);
+                          setHistory(readHistory());
+                        }}
+                      >
+                        <Trash size={14} />
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "dictionary" ? (
+          <div className="mx-auto flex max-w-3xl flex-col gap-6">
+            <div>
+              <h3 className="text-[14px] font-medium text-[var(--color-fg)]">
+                Boost words
+              </h3>
+              <p className="mt-1 text-[12px] text-[var(--color-muted)]">
+                Names and jargon Whisper should prefer. Sent as an ASR prompt.
+              </p>
+              <div className="mt-3 flex gap-2">
+                <input
+                  value={boostInput}
+                  onChange={(e) => setBoostInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && boostInput.trim()) {
+                      saveDict({
+                        ...dict,
+                        boostWords: [...dict.boostWords, boostInput.trim()],
+                      });
+                      setBoostInput("");
+                    }
+                  }}
+                  placeholder="Add a word…"
+                  className="h-9 flex-1 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 text-[13px] outline-none"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    if (!boostInput.trim()) return;
+                    saveDict({
+                      ...dict,
+                      boostWords: [...dict.boostWords, boostInput.trim()],
+                    });
+                    setBoostInput("");
+                  }}
+                >
+                  <Plus size={14} />
+                  Add
+                </Button>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {dict.boostWords.map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    title="Remove"
+                    onClick={() =>
+                      saveDict({
+                        ...dict,
+                        boostWords: dict.boostWords.filter((x) => x !== w),
+                      })
+                    }
+                    className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 text-[12px] text-[var(--color-fg)] hover:border-[var(--color-danger)]/40"
+                  >
+                    {w} ×
+                  </button>
+                ))}
+                {dict.boostWords.length === 0 ? (
+                  <span className="text-[12px] text-[var(--color-faint)]">
+                    No boost words yet.
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            <div>
+              <h3 className="text-[14px] font-medium text-[var(--color-fg)]">
+                Auto-replacements
+              </h3>
+              <p className="mt-1 text-[12px] text-[var(--color-muted)]">
+                Fix common mishears after transcription (e.g. “sonara” → “Sonora”).
+              </p>
+              <div className="mt-3 grid grid-cols-[1fr_1fr_auto] gap-2">
+                <input
+                  value={fromInput}
+                  onChange={(e) => setFromInput(e.target.value)}
+                  placeholder="From"
+                  className="h-9 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 text-[13px] outline-none"
+                />
+                <input
+                  value={toInput}
+                  onChange={(e) => setToInput(e.target.value)}
+                  placeholder="To"
+                  className="h-9 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 text-[13px] outline-none"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    if (!fromInput.trim()) return;
+                    saveDict({
+                      ...dict,
+                      replacements: [
+                        ...dict.replacements,
+                        { from: fromInput.trim(), to: toInput },
+                      ],
+                    });
+                    setFromInput("");
+                    setToInput("");
+                  }}
+                >
+                  <Plus size={14} />
+                </Button>
+              </div>
+              <ul className="mt-3 flex flex-col gap-1.5">
+                {dict.replacements.map((r, i) => (
+                  <li
+                    key={`${r.from}-${i}`}
+                    className="flex items-center justify-between rounded-[10px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-2 text-[13px]"
+                  >
+                    <span>
+                      <span className="text-[var(--color-muted)]">{r.from}</span>
+                      <span className="mx-2 text-[var(--color-faint)]">→</span>
+                      <span className="text-[var(--color-fg)]">{r.to || "(empty)"}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="text-[var(--color-faint)] hover:text-[var(--color-danger)]"
+                      onClick={() =>
+                        saveDict({
+                          ...dict,
+                          replacements: dict.replacements.filter((_, j) => j !== i),
+                        })
+                      }
+                    >
+                      <Trash size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : null}
+
+        {tab === "settings" ? (
+          <div className="mx-auto flex max-w-xl flex-col gap-4">
+            <label className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
+              <span className="text-[13px] text-[var(--color-fg)]">
+                Enable global dictation
+              </span>
+              <input
+                type="checkbox"
+                checked={prefs.enabled}
+                onChange={(e) => patch({ enabled: e.target.checked })}
+              />
+            </label>
+
+            <div>
+              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                Hotkey
+              </span>
+              <HotkeyCapture
+                value={prefs.hotkey}
+                onChange={(hotkey) => patch({ hotkey })}
+                onCapturingChange={(active) => {
+                  void dictation.setHotkeyCaptureActive(active);
+                }}
+              />
+            </div>
+
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                Mode
+              </span>
+              <Select
+                value={prefs.mode}
+                shape="soft"
+                onChange={(v) => patch({ mode: v as DictationPrefs["mode"] })}
+                options={[
+                  { value: "toggle", label: "Toggle (press to start/stop)" },
+                  { value: "ptt", label: "Push-to-talk (hold)" },
+                ]}
+              />
+            </label>
+
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                Speech model
+              </span>
+              <Select
+                value={prefs.model}
+                shape="soft"
+                onChange={(v) => patch({ model: v })}
+                options={modelOptions}
+              />
+            </label>
+
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                Language
+              </span>
+              <Select
+                value={prefs.language}
+                shape="soft"
+                onChange={(v) => patch({ language: v })}
+                options={langOptions}
+              />
+            </label>
+
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                Text injection
+              </span>
+              <Select
+                value={prefs.injectMethod}
+                shape="soft"
+                onChange={(v) =>
+                  patch({ injectMethod: v as DictationPrefs["injectMethod"] })
+                }
+                options={[
+                  { value: "auto", label: "Auto (recommended)" },
+                  { value: "unicode", label: "Type characters" },
+                  { value: "clipboard", label: "Clipboard paste" },
+                ]}
+              />
+            </label>
+
+            {(
+              [
+                ["requireTextFocus", "Require text field focus"],
+                ["removeFillers", "Remove filler words (um, uh)"],
+                ["spokenCommands", "Spoken commands (new line / paragraph)"],
+                ["autoPunctuation", "Spoken punctuation (period, comma…)"],
+                ["autoCapitalize", "Auto-capitalize"],
+              ] as const
+            ).map(([key, label]) => (
+              <label
+                key={key}
+                className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3"
+              >
+                <span className="text-[13px] text-[var(--color-fg)]">{label}</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(prefs[key])}
+                  onChange={(e) => patch({ [key]: e.target.checked })}
+                />
+              </label>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}

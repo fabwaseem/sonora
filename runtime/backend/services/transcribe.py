@@ -187,7 +187,47 @@ class AsrService:
             ) from exc
         return self.status()
 
+    def ensure_loaded(self) -> dict[str, Any]:
+        """Load active ASR weights into VRAM/RAM (idempotent)."""
+        if self._manager is not None:
+            self._manager.ensure_active_loaded()
+        elif not self.engine.is_loaded():
+            if not self.engine.downloaded():
+                raise BackendError(
+                    "speech-to-text weights are not downloaded",
+                    code="asr_unavailable",
+                    http_status=503,
+                )
+            self.engine.load()
+        return self.status()
+
     # -- public
+    def dictate_file(
+        self,
+        path: str,
+        language: str | None = None,
+        prompt: str | None = None,
+    ) -> TranscribeResult:
+        """Fast path for global dictation: short clips, no result cache, anti-hallucination."""
+        self._begin_job()
+        try:
+            # Cap dictation clips at 30s even if global ASR limit is higher.
+            prev = self._max_duration_sec
+            self._max_duration_sec = min(prev, 30.0)
+            try:
+                return self._transcribe_file_body(
+                    path,
+                    language=language,
+                    timestamps=False,
+                    use_cache=False,
+                    dictate=True,
+                    prompt=prompt,
+                )
+            finally:
+                self._max_duration_sec = prev
+        finally:
+            self._end_job()
+
     def transcribe_file(
         self,
         path: str,
@@ -197,7 +237,7 @@ class AsrService:
         self._begin_job()
         try:
             return self._transcribe_file_body(
-                path, language=language, timestamps=timestamps
+                path, language=language, timestamps=timestamps, use_cache=True
             )
         finally:
             self._end_job()
@@ -207,6 +247,10 @@ class AsrService:
         path: str,
         language: str | None = None,
         timestamps: bool = False,
+        *,
+        use_cache: bool = True,
+        dictate: bool = False,
+        prompt: str | None = None,
     ) -> TranscribeResult:
         p = Path(path)
         ext = p.suffix.lower()
@@ -243,7 +287,7 @@ class AsrService:
         self._raise_if_cancelled()
 
         key = self._cache_key(p, language, timestamps)
-        if self._cache is not None and self._cache.enabled:
+        if use_cache and self._cache is not None and self._cache.enabled:
             hit = self._cache.get(key)
             if hit is not None:
                 return TranscribeResult(
@@ -289,7 +333,11 @@ class AsrService:
             self._raise_if_cancelled()
             sf.write(tmp_path, wav, _SAMPLE_RATE)
             req = AsrRequest(
-                audio_path=tmp_path, language=language, timestamps=timestamps
+                audio_path=tmp_path,
+                language=language,
+                timestamps=timestamps,
+                dictate=dictate,
+                prompt=prompt,
             )
             try:
                 res = self._gate.run(
@@ -320,7 +368,7 @@ class AsrService:
             "inference_ms": res.inference_ms,
             "segments": segments,
         }
-        if self._cache is not None and self._cache.enabled:
+        if use_cache and self._cache is not None and self._cache.enabled:
             self._cache.put(key, payload)
 
         return TranscribeResult(

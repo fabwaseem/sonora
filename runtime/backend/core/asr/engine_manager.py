@@ -115,6 +115,18 @@ class AsrEngineManager:
         log.info("ASR switched to %s", key)
         return self.active_engine
 
+    def ensure_active_loaded(self) -> AsrEngine:
+        """Load active Whisper weights if downloaded (startup / dictation warmup)."""
+        eng = self.active_engine
+        if eng.is_loaded():
+            return eng
+        if not eng.downloaded():
+            log.info("ASR warmup skipped — %s weights not downloaded", eng.name)
+            return eng
+        log.info("Warming ASR model %s…", eng.name)
+        eng.load()
+        return eng
+
     def info(self) -> list[dict[str, Any]]:
         from backend.core.model_cache import model_cache_state
         from backend.scripts.download_models import catalog_filters_for_repo

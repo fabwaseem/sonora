@@ -5,6 +5,7 @@ import {
   CircleNotch,
   DownloadSimple,
   GearSix,
+  Keyboard,
   MagicWand,
   Microphone,
   Pause,
@@ -22,6 +23,7 @@ import { PlayerScreen } from "@/components/PlayerScreen";
 import { RecentTakesPanel } from "@/components/RecentTakesPanel";
 // import { SessionTakesBox } from "@/components/SessionTakesBox";
 import { SttScreen, type SttPendingTake } from "@/components/SttScreen";
+import { DictationScreen } from "@/components/DictationScreen";
 import { VoicesManagerScreen } from "@/components/VoicesManagerScreen";
 import { VoiceAvatar } from "@/components/VoiceAvatar";
 import { ToastHost, type ToastItem } from "@/components/ToastHost";
@@ -112,7 +114,7 @@ const SAMPLE_SCRIPTS: { id: string; label: string; text: string }[] = [
 
 const SAMPLE = SAMPLE_SCRIPTS[0].text;
 
-type StudioMode = "tts" | "player" | "stt" | "voices";
+type StudioMode = "tts" | "player" | "stt" | "voices" | "dictation";
 
 interface StudioShellProps {
   backendUrl: string;
@@ -1170,6 +1172,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       onClick: () => setMode("stt"),
     },
     {
+      id: "dictation",
+      label: "Dictation",
+      icon: Keyboard,
+      active: mode === "dictation",
+      onClick: () => setMode("dictation"),
+    },
+    {
       id: "voices",
       label: "Custom voices",
       icon: MagicWand,
@@ -1560,6 +1569,15 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             asrEpoch={asrEpoch}
             onBusyChange={setSttBusy}
             onToast={(t) => pushToast(t)}
+          />
+        ) : mode === "dictation" ? (
+          <DictationScreen
+            asrModels={asrEngines.map((e) => ({
+              name: e.name,
+              display_name: e.display_name,
+              downloaded: e.downloaded,
+            }))}
+            asrLanguages={asrInfo?.languages ?? []}
           />
         ) : (
           <>
