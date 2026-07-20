@@ -409,10 +409,6 @@ export function SetupWizard({
             ) : null}
           </div>
         )}
-
-        <p className="mt-10 text-[11px] text-[var(--color-faint)]">
-          by <span className="text-[var(--color-muted)]">@fabwaseem</span>
-        </p>
       </div>
     </div>
   );

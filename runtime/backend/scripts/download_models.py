@@ -13,6 +13,22 @@ from pathlib import Path
 
 _BACKEND_ROOT = Path(__file__).resolve().parent.parent  # backend/
 
+# Transformers Whisper loads safetensors + tokenizer/config only. Hub repos also
+# ship pytorch/flax/tf/fp32/onnx duplicates (large-v3 ≈ 25 GB vs ≈ 3 GB needed).
+_WHISPER_TRANSFORMERS_ALLOW: list[str] = [
+    "config.json",
+    "generation_config.json",
+    "preprocessor_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "normalizer.json",
+    "merges.txt",
+    "vocab.json",
+    "model.safetensors",
+]
+
 # Ordered: drives display order in the picker.
 # Optional ``allow_patterns`` / ``ignore_patterns`` limit HF snapshot downloads
 # to the files the engine actually loads (some Hub repos ship demos/extras).
@@ -61,14 +77,58 @@ MODEL_CATALOG: dict[str, dict] = {
         "size": "~4.5 GB",
         "label": "Qwen3-TTS CustomVoice",
     },
-    # Speech-to-text, not a TTS engine — lives in AsrService, not EngineManager.
-    # Listed here so it reuses the shared weight downloader.
+    # Speech-to-text, not a TTS engine — lives in AsrEngineManager.
+    # Listed here so they reuse the shared weight downloader.
     "whisper": {
         "repo_id": "openai/whisper-large-v3-turbo",
         "size": "~1.6 GB",
-        "label": "Whisper large-v3-turbo (ASR)",
+        "label": "Whisper Turbo (ASR, legacy key)",
+        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
+    },
+    "whisper-tiny": {
+        "repo_id": "openai/whisper-tiny",
+        "size": "~150 MB",
+        "label": "Whisper Tiny (ASR)",
+        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
+    },
+    "whisper-small": {
+        "repo_id": "openai/whisper-small",
+        "size": "~1.0 GB",
+        "label": "Whisper Small (ASR)",
+        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
+    },
+    "whisper-turbo": {
+        "repo_id": "openai/whisper-large-v3-turbo",
+        "size": "~1.6 GB",
+        "label": "Whisper Turbo (ASR)",
+        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
+    },
+    "whisper-distil": {
+        "repo_id": "distil-whisper/distil-large-v3",
+        "size": "~1.5 GB",
+        "label": "Distil Whisper (ASR)",
+        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
+    },
+    "whisper-large-v3": {
+        "repo_id": "openai/whisper-large-v3",
+        "size": "~3.0 GB",
+        "label": "Whisper Large v3 (ASR)",
+        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
     },
 }
+
+
+def catalog_filters_for_repo(repo_id: str) -> tuple[list[str] | None, list[str] | None]:
+    """Return (allow_patterns, ignore_patterns) for a Hub repo_id, if configured."""
+    for entry in MODEL_CATALOG.values():
+        if entry.get("repo_id") == repo_id:
+            allow = entry.get("allow_patterns")
+            ignore = entry.get("ignore_patterns")
+            return (
+                list(allow) if allow else None,
+                list(ignore) if ignore else None,
+            )
+    return None, None
 
 
 def parse_model_selection(value: str) -> list[str]:

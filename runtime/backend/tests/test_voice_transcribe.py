@@ -48,7 +48,8 @@ def _client(tmp_path):
     uploads.mkdir(parents=True, exist_ok=True)
     sf.write(voices / "speaker1.wav", np.zeros(16000, dtype=np.float32), 16000)
     client = _make_client(voices, uploads)
-    client.app.state.asr_service._engine = _StubAsr()
+    client.app.state.asr_service._manager = None
+    client.app.state.asr_service._engine_fallback = _StubAsr()
     return client
 
 

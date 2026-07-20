@@ -155,9 +155,15 @@ class KokoroEngine(Engine):
         return bool(self._pipelines)
 
     def downloaded(self) -> bool:
+        from backend.scripts.download_models import catalog_filters_for_repo
         from ..model_cache import model_downloaded
 
-        return model_downloaded(self._model_id)
+        allow, ignore = catalog_filters_for_repo(self._model_id)
+        return model_downloaded(
+            self._model_id,
+            allow_patterns=allow,
+            ignore_patterns=ignore,
+        )
 
     def engine_info(self) -> dict[str, Any]:
         """Surface Kokoro's pipeline info to /api/config.

@@ -56,6 +56,22 @@ export interface AsrSegment {
   text: string;
 }
 
+export interface AsrEngineInfo {
+  name: string;
+  display_name: string;
+  description: string;
+  license: string;
+  model_url: string;
+  model_id: string;
+  loaded: boolean;
+  downloaded: boolean;
+  active: boolean;
+  size: string;
+  tier: string;
+  languages: EngineLanguage[];
+  partial?: boolean;
+}
+
 export interface AsrStatus {
   name: string;
   model_id: string;
@@ -65,7 +81,16 @@ export interface AsrStatus {
   model_url: string;
   loaded: boolean;
   downloaded: boolean;
+  partial?: boolean;
   languages: EngineLanguage[];
+  maxUploadMb: number;
+  maxDurationSec: number;
+  supportedFormats: string[];
+  videoFormats: string[];
+  active: string;
+  size: string;
+  tier: string;
+  engines: AsrEngineInfo[];
 }
 
 export interface AsrTranscribeResult {
@@ -87,6 +112,7 @@ export interface EngineInfo {
   loaded: boolean;
   installed: boolean;
   downloaded: boolean;
+  partial?: boolean;
   active: boolean;
   sample_rate: number | null;
   max_speakers?: number;
@@ -131,7 +157,7 @@ export function enginesForVoice(
   );
 }
 
-export type EnginePrimaryAction = "switch" | "download" | "install" | "active";
+export type EnginePrimaryAction = "switch" | "download" | "active";
 
 /** Isolated-venv engines that support Install / Uninstall APIs. */
 export const INSTALLABLE = new Set([
@@ -149,35 +175,84 @@ export const DOWNLOADABLE = new Set([
   "omnivoice",
   "voxcpm",
   "qwen",
-  "whisper",
 ]);
+
+/** Speech-to-text Whisper sizes (not shown in the TTS model manager). */
+export const ASR_DOWNLOADABLE = new Set([
+  "whisper",
+  "whisper-tiny",
+  "whisper-small",
+  "whisper-turbo",
+  "whisper-distil",
+  "whisper-large-v3",
+]);
+
+export type AsrPrimaryAction = "active" | "download" | "switch";
+
+export function asrNeedsWeightDownload(engine: AsrEngineInfo): boolean {
+  return ASR_DOWNLOADABLE.has(engine.name) && (!engine.downloaded || Boolean(engine.partial));
+}
+
+export function asrPrimaryAction(engine: AsrEngineInfo): AsrPrimaryAction {
+  if (engine.active && engine.downloaded && !engine.partial) return "active";
+  if (asrNeedsWeightDownload(engine)) return "download";
+  if (engine.active) return "active";
+  return "switch";
+}
 
 /**
  * Engines that need a weight download via POST /api/engines/{name}/download
- * before Switch/load is useful. (Matches backend DOWNLOADABLE minus whisper,
- * which is ASR-only.)
+ * before Switch/load is useful.
  */
 export function engineNeedsWeightDownload(engine: EngineInfo): boolean {
-  return DOWNLOADABLE.has(engine.name) && !engine.downloaded;
+  return DOWNLOADABLE.has(engine.name) && (!engine.downloaded || Boolean(engine.partial));
 }
 
 export function engineReadyToSwitch(engine: EngineInfo): boolean {
   return engine.installed && !engineNeedsWeightDownload(engine);
 }
 
-export function enginePrimaryAction(engine: EngineInfo): EnginePrimaryAction {
-  if (engine.active) return "active";
-  if (!engine.installed) return "install";
+/** True when the engine still needs setup (env and/or weights). */
+export function engineNeedsDownload(engine: EngineInfo): boolean {
+  if (INSTALLABLE.has(engine.name) && !engine.installed) return true;
+  return engineNeedsWeightDownload(engine);
+}
+
+/**
+ * Underlying job for the unified "Download" button.
+ * Install (env) auto-chains to weight download when needed.
+ */
+export function engineDownloadJobKind(
+  engine: EngineInfo,
+): "install" | "download" | null {
+  if (INSTALLABLE.has(engine.name) && !engine.installed) return "install";
   if (engineNeedsWeightDownload(engine)) return "download";
+  return null;
+}
+
+export function enginePrimaryAction(engine: EngineInfo): EnginePrimaryAction {
+  if (engineNeedsDownload(engine)) return "download";
+  if (engine.active) return "active";
   return "switch";
+}
+
+/** Simple ready / not-ready label for the model list. */
+export function engineStatusLabel(
+  engine: EngineInfo,
+  isActive: boolean,
+): string {
+  if (engine.partial) return "Incomplete";
+  if (isActive && engine.loaded) return "Loaded";
+  if (engineReadyToSwitch(engine)) return "Ready";
+  return "Not downloaded";
 }
 
 /** How weight status should read in the model manager. */
 export type WeightsStatusMode = "required" | "lazy" | "ready";
 
 export function engineWeightsStatusMode(engine: EngineInfo): WeightsStatusMode {
-  if (engine.downloaded) return "ready";
-  if (DOWNLOADABLE.has(engine.name)) return "required";
+  if (engine.downloaded && !engine.partial) return "ready";
+  if (engine.partial || DOWNLOADABLE.has(engine.name)) return "required";
   return "lazy";
 }
 
@@ -187,8 +262,13 @@ export const DELETABLE = new Set([
   "omnivoice",
   "voxcpm",
   "qwen",
-  "whisper",
   "chatterbox",
+  "whisper",
+  "whisper-tiny",
+  "whisper-small",
+  "whisper-turbo",
+  "whisper-distil",
+  "whisper-large-v3",
 ]);
 
 export const MODEL_SIZE_LABEL: Record<string, string> = {
@@ -197,8 +277,21 @@ export const MODEL_SIZE_LABEL: Record<string, string> = {
   omnivoice: "~3.3 GB",
   voxcpm: "~5 GB",
   qwen: "~4.5 GB",
+  chatterbox: "~3.2 GB",
   whisper: "~1.6 GB",
-  chatterbox: "~3.2 GB weights",
+  "whisper-tiny": "~150 MB",
+  "whisper-small": "~1.0 GB",
+  "whisper-turbo": "~1.6 GB",
+  "whisper-distil": "~1.5 GB",
+  "whisper-large-v3": "~3.0 GB",
+};
+
+export const ASR_TIER_LABEL: Record<string, string> = {
+  fastest: "Fastest",
+  fast: "Fast",
+  speed: "Speed",
+  balanced: "Recommended",
+  quality: "Best quality",
 };
 
 export interface HealthResponse {
@@ -303,6 +396,83 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
 
 function eng(api: string, name: string, suffix = "") {
   return `${api}/engines/${encodeURIComponent(name)}${suffix}`;
+}
+
+type AsrStatusPayload = {
+  name: string;
+  model_id: string;
+  display_name?: string;
+  description?: string;
+  license?: string;
+  model_url?: string;
+  loaded: boolean;
+  downloaded: boolean;
+  partial?: boolean;
+  languages?: EngineLanguage[];
+  max_upload_mb?: number;
+  max_duration_sec?: number;
+  supported_formats?: string[];
+  video_formats?: string[];
+  active?: string;
+  size?: string;
+  tier?: string;
+  engines?: {
+    name: string;
+    display_name?: string;
+    description?: string;
+    license?: string;
+    model_url?: string;
+    model_id?: string;
+    loaded?: boolean;
+    downloaded?: boolean;
+    partial?: boolean;
+    active?: boolean;
+    size?: string;
+    tier?: string;
+    languages?: EngineLanguage[];
+  }[];
+};
+
+function mapAsrEngine(e: NonNullable<AsrStatusPayload["engines"]>[number]): AsrEngineInfo {
+  return {
+    name: e.name,
+    display_name: e.display_name ?? e.name,
+    description: e.description ?? "",
+    license: e.license ?? "",
+    model_url: e.model_url ?? "",
+    model_id: e.model_id ?? "",
+    loaded: Boolean(e.loaded),
+    downloaded: Boolean(e.downloaded),
+    partial: Boolean(e.partial),
+    active: Boolean(e.active),
+    size: e.size ?? "",
+    tier: e.tier ?? "",
+    languages: e.languages ?? [],
+  };
+}
+
+function mapAsrStatus(data: AsrStatusPayload): AsrStatus {
+  const engines = (data.engines ?? []).map(mapAsrEngine);
+  return {
+    name: data.name,
+    model_id: data.model_id,
+    display_name: data.display_name ?? "Whisper",
+    description: data.description ?? "",
+    license: data.license ?? "",
+    model_url: data.model_url ?? "",
+    loaded: data.loaded,
+    downloaded: data.downloaded,
+    partial: Boolean(data.partial),
+    languages: data.languages ?? [],
+    maxUploadMb: data.max_upload_mb ?? 500,
+    maxDurationSec: data.max_duration_sec ?? 3600,
+    supportedFormats: data.supported_formats ?? [],
+    videoFormats: data.video_formats ?? [],
+    active: data.active ?? data.name,
+    size: data.size ?? "",
+    tier: data.tier ?? "",
+    engines,
+  };
 }
 
 export function createBackend(baseUrl: string) {
@@ -499,9 +669,16 @@ export function createBackend(baseUrl: string) {
     getInstallStatus: async (name: string) =>
       jsonOrThrow<InstallStatus>(await fetch(eng(api, name, "/install"))),
 
-    startDownload: async (name: string) =>
+    startDownload: async (name: string, opts?: { forceFresh?: boolean }) =>
       jsonOrThrow<DownloadStatus>(
-        await fetch(eng(api, name, "/download"), { method: "POST" }),
+        await fetch(
+          eng(
+            api,
+            name,
+            opts?.forceFresh ? "/download?force_fresh=true" : "/download",
+          ),
+          { method: "POST" },
+        ),
       ),
 
     getDownloadStatus: async (name: string) =>
@@ -518,28 +695,35 @@ export function createBackend(baseUrl: string) {
       ),
 
     asrStatus: async (): Promise<AsrStatus> => {
+      const data = await jsonOrThrow<AsrStatusPayload>(
+        await fetch(`${api}/asr/status`),
+      );
+      return mapAsrStatus(data);
+    },
+
+    listAsrEngines: async (): Promise<{
+      active: string;
+      engines: AsrEngineInfo[];
+    }> => {
       const data = await jsonOrThrow<{
-        name: string;
-        model_id: string;
-        display_name?: string;
-        description?: string;
-        license?: string;
-        model_url?: string;
-        loaded: boolean;
-        downloaded: boolean;
-        languages?: EngineLanguage[];
-      }>(await fetch(`${api}/asr/status`));
+        active: string;
+        engines: NonNullable<AsrStatusPayload["engines"]>;
+      }>(await fetch(`${api}/asr/engines`));
       return {
-        name: data.name,
-        model_id: data.model_id,
-        display_name: data.display_name ?? "Whisper",
-        description: data.description ?? "",
-        license: data.license ?? "",
-        model_url: data.model_url ?? "",
-        loaded: data.loaded,
-        downloaded: data.downloaded,
-        languages: data.languages ?? [],
+        active: data.active,
+        engines: (data.engines ?? []).map(mapAsrEngine),
       };
+    },
+
+    activateAsr: async (name: string): Promise<AsrStatus> => {
+      const data = await jsonOrThrow<AsrStatusPayload>(
+        await fetch(`${api}/asr/activate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        }),
+      );
+      return mapAsrStatus(data);
     },
 
     cancelTranscribe: async () =>

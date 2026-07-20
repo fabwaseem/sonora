@@ -19,7 +19,7 @@ from backend.core.asr.whisper_engine import (  # noqa: E402
 
 def test_whisper_metadata():
     e = WhisperEngine()
-    assert e.name == "whisper"
+    assert e.name == "whisper-turbo"
     assert e.sample_rate() == 16000
     assert e.is_loaded() is False
     assert MODEL_ID == "openai/whisper-large-v3-turbo"
@@ -78,3 +78,18 @@ def test_whisper_is_not_a_tts_engine():
     from backend.core.engines import Engine
 
     assert not issubclass(WhisperEngine, Engine)
+
+
+def test_asr_catalog_manager_lists_tiers(tmp_path):
+    from backend.core.asr.engine_manager import AsrEngineManager
+
+    mgr = AsrEngineManager(device_request="cpu", state_dir=tmp_path)
+    names = mgr.list_names()
+    assert names[0] == "whisper-tiny"
+    assert "whisper-turbo" in names and "whisper-large-v3" in names
+    mgr.activate("whisper-small")
+    assert mgr.active_name == "whisper-small"
+    assert (tmp_path / ".last_asr").read_text(encoding="utf-8").strip() == "whisper-small"
+    # Legacy key maps to turbo
+    mgr.activate("whisper")
+    assert mgr.active_name == "whisper-turbo"

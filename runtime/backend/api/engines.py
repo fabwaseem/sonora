@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..core.engine_manager import EngineLoadError, EngineManager, EngineNotFound
@@ -38,6 +38,7 @@ class EngineInfoModel(BaseModel):
     loaded: bool
     installed: bool
     downloaded: bool
+    partial: bool = False
     supports_voice_cloning: bool
     sample_rate: int | None
     max_speakers: int
@@ -101,6 +102,7 @@ def _to_model(info: dict) -> EngineInfoModel:
         loaded=info["loaded"],
         installed=info.get("installed", True),
         downloaded=info.get("downloaded", True),
+        partial=bool(info.get("partial", False)),
         supports_voice_cloning=info["supports_voice_cloning"],
         sample_rate=info.get("sample_rate"),
         max_speakers=info["max_speakers"],
@@ -193,12 +195,20 @@ def download_status(name: str, downloader=Depends(get_model_downloader)) -> Down
 
 
 @router.post("/{name}/download", response_model=DownloadStatusModel)
-def start_download(name: str, downloader=Depends(get_model_downloader)) -> DownloadStatusModel:
-    """Start (or coalesce onto a running) weight download for the engine."""
+def start_download(
+    name: str,
+    force_fresh: bool = Query(False),
+    downloader=Depends(get_model_downloader),
+) -> DownloadStatusModel:
+    """Start (or coalesce onto a running) weight download for the engine.
+
+    Pass ``force_fresh=true`` to wipe any incomplete cache first (used after a
+    failed resume / Retry).
+    """
     if name not in _DOWNLOADABLE:
         raise HTTPException(status_code=400, detail=f"{name} is not downloadable")
     try:
-        return DownloadStatusModel(**downloader.start(name))
+        return DownloadStatusModel(**downloader.start(name, force_fresh=force_fresh))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

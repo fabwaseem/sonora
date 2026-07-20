@@ -1,9 +1,9 @@
 """AsrService: engine-agnostic speech-to-text orchestration.
 
 Everything that is NOT the model lives here: format/size/duration validation,
-decoding arbitrary containers down to 16 kHz mono, the result cache, and
-serialization onto the shared `GpuGate` so a transcription never runs
-concurrently with a TTS synthesis.
+decoding audio/video down to 16 kHz mono, the result cache, and serialization
+onto the shared `GpuGate` so a transcription never runs concurrently with a
+TTS synthesis.
 """
 
 from __future__ import annotations
@@ -19,16 +19,21 @@ from typing import TYPE_CHECKING, Any
 
 from ..core.asr import AsrRequest
 from ..core.exceptions import BackendError, TranscriptionCancelled
+from .media_audio import (
+    ALLOWED_EXT,
+    VIDEO_EXT,
+    is_video_ext,
+    load_mono_16k,
+    probe_duration_sec,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..core.asr import AsrEngine
+    from ..core.asr.engine_manager import AsrEngineManager
     from ..core.gpu_gate import GpuGate
     from .asr_cache import AsrCache
 
 log = logging.getLogger(__name__)
-
-#: Containers librosa/soundfile+audioread can decode.
-ALLOWED_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".webm"}
 
 _SAMPLE_RATE = 16000
 
@@ -47,14 +52,18 @@ class TranscribeResult:
 class AsrService:
     def __init__(
         self,
-        engine: "AsrEngine",
-        gate: "GpuGate",
+        engine: "AsrEngine | None" = None,
+        gate: "GpuGate" = None,  # type: ignore[assignment]
         cache: "AsrCache | None" = None,
-        max_upload_mb: int = 100,
+        max_upload_mb: int = 500,
         max_duration_sec: int = 3600,
         timeout_s: int | None = None,
+        manager: "AsrEngineManager | None" = None,
     ) -> None:
-        self._engine = engine
+        if manager is None and engine is None:
+            raise ValueError("AsrService requires manager= or engine=")
+        self._manager = manager
+        self._engine_fallback = engine
         self._gate = gate
         self._cache = cache
         self._max_upload_bytes = int(max_upload_mb) * 1024 * 1024
@@ -66,7 +75,14 @@ class AsrService:
 
     @property
     def engine(self) -> "AsrEngine":
-        return self._engine
+        if self._manager is not None:
+            return self._manager.active_engine
+        assert self._engine_fallback is not None
+        return self._engine_fallback
+
+    @property
+    def manager(self) -> "AsrEngineManager | None":
+        return self._manager
 
     def request_cancel(self) -> dict:
         """Signal the current transcription (if any) to abort when possible."""
@@ -92,8 +108,16 @@ class AsrService:
             raise TranscriptionCancelled("Transcription cancelled")
 
     def status(self) -> dict[str, Any]:
-        e = self._engine
-        return {
+        e = self.engine
+        engines = self._manager.info() if self._manager is not None else []
+        active_row = next((x for x in engines if x.get("active")), None)
+        downloaded = (
+            bool(active_row.get("downloaded"))
+            if active_row is not None
+            else e.downloaded()
+        )
+        partial = bool(active_row.get("partial")) if active_row is not None else False
+        base = {
             "name": e.name,
             "model_id": getattr(e, "_model_id", e.name),
             "display_name": e.display_name,
@@ -101,34 +125,67 @@ class AsrService:
             "license": e.license,
             "model_url": e.model_url,
             "loaded": e.is_loaded(),
-            "downloaded": e.downloaded(),
+            "downloaded": downloaded,
+            "partial": partial,
             "languages": e.languages(),
+            "max_upload_mb": self._max_upload_bytes // (1024 * 1024),
+            "max_duration_sec": int(self._max_duration_sec),
+            "supported_formats": sorted(ALLOWED_EXT),
+            "video_formats": sorted(VIDEO_EXT),
+            "active": e.name,
+            "size": getattr(e, "size_label", "") or "",
+            "tier": getattr(e, "tier", "") or "",
         }
+        if engines:
+            base["engines"] = engines
+        return base
 
     # -- internals
     @staticmethod
-    def _cache_key(audio: bytes, language: str | None, timestamps: bool) -> str:
+    def _stream_file_digest(path: Path) -> bytes:
+        """SHA-256 of file contents without loading the whole file into RAM."""
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.digest()
+
+    def _cache_key(self, path: Path, language: str | None, timestamps: bool) -> str:
         lang = (language or "auto").strip().lower() or "auto"
         h = hashlib.sha256()
-        h.update(audio)
-        h.update(f"|{lang}|{int(bool(timestamps))}".encode())
+        h.update(self._stream_file_digest(path))
+        h.update(f"|{self.engine.name}|{lang}|{int(bool(timestamps))}".encode())
         return "asr-" + h.hexdigest()[:24]
 
-    def _decode(self, path: str):
-        """Decode any supported container to 16 kHz mono float32."""
-        import librosa
+    def activate(self, name: str) -> dict[str, Any]:
+        """Switch the active ASR model. Blocked while a job is running."""
+        if self._manager is None:
+            raise BackendError(
+                "ASR model switching is unavailable",
+                code="asr_unavailable",
+                http_status=503,
+            )
+        with self._cancel_lock:
+            if self._active_jobs > 0:
+                raise BackendError(
+                    "cannot switch speech-to-text model while transcription is running",
+                    code="asr_busy",
+                    http_status=409,
+                )
+        from ..core.asr.engine_manager import AsrEngineNotFound
 
         try:
-            wav, _ = librosa.load(path, sr=_SAMPLE_RATE, mono=True)
-        except Exception as exc:  # noqa: BLE001 — any decode failure is user error
+            self._manager.activate(name)
+        except AsrEngineNotFound as exc:
             raise BackendError(
-                f"could not decode audio: {exc}",
-                code="audio_invalid",
-                http_status=400,
+                f"unknown ASR model: {name}",
+                code="asr_not_found",
+                http_status=404,
             ) from exc
-        if wav.size == 0:
-            raise BackendError("audio is empty", code="audio_invalid", http_status=400)
-        return wav
+        return self.status()
 
     # -- public
     def transcribe_file(
@@ -152,9 +209,10 @@ class AsrService:
         timestamps: bool = False,
     ) -> TranscribeResult:
         p = Path(path)
-        if p.suffix.lower() not in ALLOWED_EXT:
+        ext = p.suffix.lower()
+        if ext not in ALLOWED_EXT:
             raise BackendError(
-                f"unsupported audio format '{p.suffix}'; expected one of "
+                f"unsupported media format '{ext}'; expected one of "
                 + ", ".join(sorted(ALLOWED_EXT)),
                 code="audio_invalid",
                 http_status=400,
@@ -163,18 +221,19 @@ class AsrService:
             size = p.stat().st_size
         except OSError as exc:
             raise BackendError(
-                "audio file not readable",
+                "media file not readable",
                 code="audio_invalid",
                 http_status=400,
             ) from exc
         if size > self._max_upload_bytes:
+            kind = "video" if is_video_ext(ext) else "audio"
             raise BackendError(
-                f"audio is {size / 1048576:.1f} MB; limit is "
+                f"{kind} is {size / 1048576:.1f} MB; limit is "
                 f"{self._max_upload_bytes / 1048576:.0f} MB",
                 code="audio_too_large",
                 http_status=413,
             )
-        if not self._engine.downloaded():
+        if not self.engine.downloaded():
             raise BackendError(
                 "speech-to-text weights are not downloaded",
                 code="asr_unavailable",
@@ -183,8 +242,7 @@ class AsrService:
 
         self._raise_if_cancelled()
 
-        audio_bytes = p.read_bytes()
-        key = self._cache_key(audio_bytes, language, timestamps)
+        key = self._cache_key(p, language, timestamps)
         if self._cache is not None and self._cache.enabled:
             hit = self._cache.get(key)
             if hit is not None:
@@ -198,19 +256,28 @@ class AsrService:
                     segments=hit.get("segments", []),
                 )
 
-        self._raise_if_cancelled()
-        wav = self._decode(str(p))
-        duration = len(wav) / float(_SAMPLE_RATE)
-        if duration > self._max_duration_sec:
+        # Fail fast on overlong video when ffprobe is available.
+        probed = probe_duration_sec(p)
+        if probed is not None and probed > self._max_duration_sec:
             raise BackendError(
-                f"audio is {duration:.0f}s; limit is {self._max_duration_sec:.0f}s",
+                f"media is {probed:.0f}s; limit is {self._max_duration_sec:.0f}s",
                 code="audio_invalid",
                 http_status=400,
             )
 
-        if not self._engine.is_loaded():
+        self._raise_if_cancelled()
+        wav = load_mono_16k(p, cancel_check=self._raise_if_cancelled)
+        duration = len(wav) / float(_SAMPLE_RATE)
+        if duration > self._max_duration_sec:
+            raise BackendError(
+                f"media is {duration:.0f}s; limit is {self._max_duration_sec:.0f}s",
+                code="audio_invalid",
+                http_status=400,
+            )
+
+        if not self.engine.is_loaded():
             self._raise_if_cancelled()
-            self._engine.load()
+            self.engine.load()
 
         # Hand the engine a normalized 16 kHz mono WAV so it never has to know
         # about the caller's container format.
@@ -226,7 +293,7 @@ class AsrService:
             )
             try:
                 res = self._gate.run(
-                    self._engine.transcribe, req, timeout=self._timeout_s
+                    self.engine.transcribe, req, timeout=self._timeout_s
                 )
             except concurrent.futures.TimeoutError as exc:
                 raise BackendError(

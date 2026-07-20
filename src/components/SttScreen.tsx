@@ -10,6 +10,7 @@ import {
   ClipboardText,
   DownloadSimple,
   FileAudio,
+  FileVideo,
   Microphone,
   Stop,
   Trash,
@@ -30,12 +31,78 @@ import type {
 } from "@/lib/backend";
 import { cn } from "@/lib/utils";
 
-const ACCEPT =
-  "audio/wav,audio/mpeg,audio/flac,audio/ogg,audio/mp4,audio/webm,.wav,.mp3,.flac,.ogg,.m4a,.webm";
+const ACCEPT = [
+  "audio/wav",
+  "audio/mpeg",
+  "audio/flac",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/webm",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/x-matroska",
+  "video/x-msvideo",
+  "video/mpeg",
+  "video/3gpp",
+  ".wav",
+  ".mp3",
+  ".flac",
+  ".ogg",
+  ".m4a",
+  ".webm",
+  ".mp4",
+  ".m4v",
+  ".mov",
+  ".mkv",
+  ".avi",
+  ".mpeg",
+  ".mpg",
+  ".wmv",
+  ".3gp",
+  ".ts",
+  ".mts",
+].join(",");
+
+const VIDEO_EXT = new Set([
+  ".mp4",
+  ".m4v",
+  ".mov",
+  ".mkv",
+  ".avi",
+  ".webm",
+  ".mpeg",
+  ".mpg",
+  ".wmv",
+  ".3gp",
+  ".ts",
+  ".mts",
+]);
+
+function fileExt(name: string): string {
+  const i = name.lastIndexOf(".");
+  return i >= 0 ? name.slice(i).toLowerCase() : "";
+}
+
+function isVideoFile(file: File): boolean {
+  if (file.type.startsWith("video/")) return true;
+  return VIDEO_EXT.has(fileExt(file.name));
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 type AudioSource =
   | { kind: "none" }
-  | { kind: "file"; file: File; label: string }
+  | {
+      kind: "file";
+      file: File;
+      label: string;
+      mediaKind: "audio" | "video";
+    }
   | { kind: "recording"; blob: Blob; label: string; durationSec: number }
   | { kind: "take"; cacheHash: string; label: string };
 
@@ -48,13 +115,17 @@ interface SttScreenProps {
   client: BackendClient;
   pendingTake: SttPendingTake;
   onConsumePendingTake: () => void;
-  onRequestWhisperDownload: () => void;
+  onOpenAsrManager: () => void;
+  /** Bump when ASR weights/active model may have changed (download/switch). */
+  asrEpoch?: number;
   onToast: (t: {
     title: string;
     body?: string;
     tone?: "success" | "info" | "error";
     action?: { label: string; onClick: () => void };
   }) => void;
+  /** Report busy so the shell can block ASR model switches. */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 function formatSrtTime(sec: number): string {
@@ -93,8 +164,10 @@ export function SttScreen({
   client,
   pendingTake,
   onConsumePendingTake,
-  onRequestWhisperDownload,
+  onOpenAsrManager,
+  asrEpoch = 0,
   onToast,
+  onBusyChange,
 }: SttScreenProps) {
   const [asr, setAsr] = useState<AsrStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -134,7 +207,11 @@ export function SttScreen({
     void refreshStatus();
     const id = window.setInterval(() => void refreshStatus(), 8000);
     return () => window.clearInterval(id);
-  }, [refreshStatus]);
+  }, [refreshStatus, asrEpoch]);
+
+  useEffect(() => {
+    onBusyChange?.(busy || recording);
+  }, [busy, recording, onBusyChange]);
 
   useEffect(() => {
     if (!pendingTake) return;
@@ -248,7 +325,23 @@ export function SttScreen({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    setSource({ kind: "file", file, label: file.name });
+
+    const maxMb = asr?.maxUploadMb ?? 500;
+    const maxBytes = maxMb * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setError(
+        `${isVideoFile(file) ? "Video" : "File"} is ${formatBytes(file.size)}; limit is ${maxMb} MB.`,
+      );
+      return;
+    }
+
+    const mediaKind = isVideoFile(file) ? "video" : "audio";
+    setSource({
+      kind: "file",
+      file,
+      label: file.name,
+      mediaKind,
+    });
     setError(null);
     setMeta(null);
   };
@@ -294,11 +387,11 @@ export function SttScreen({
   const runTranscribe = async () => {
     if (busyRef.current || recording) return;
     if (!asr?.downloaded) {
-      onRequestWhisperDownload();
+      onOpenAsrManager();
       return;
     }
     if (source.kind === "none") {
-      setError("Record, upload, or pick a take before transcribing.");
+      setError("Record, upload audio/video, or pick a take before transcribing.");
       return;
     }
 
@@ -315,7 +408,11 @@ export function SttScreen({
     setBusy(true);
     setElapsedSec(0);
     setError(null);
-    setMeta("Transcribing…");
+    setMeta(
+      snapSource.kind === "file" && snapSource.mediaKind === "video"
+        ? "Transcribing video…"
+        : "Transcribing…",
+    );
 
     try {
       let result: AsrTranscribeResult;
@@ -356,9 +453,7 @@ export function SttScreen({
 
       setTranscript(result.text);
       setSegments(result.segments);
-      setMeta(
-        `${result.durationSec.toFixed(1)}s · ${result.inferenceMs} ms · ${result.language || "auto"}${result.cacheHit ? " · cache" : ""}`,
-      );
+      setMeta(`${(result.inferenceMs / 1000).toFixed(1)}s`);
       void refreshStatus();
     } catch (e) {
       if (abort.signal.aborted || requestId !== requestIdRef.current) return;
@@ -366,7 +461,7 @@ export function SttScreen({
       const lower = msg.toLowerCase();
       if (lower.includes("abort") || lower.includes("cancel")) return;
       if (lower.includes("not downloaded") || lower.includes("asr_unavailable")) {
-        onRequestWhisperDownload();
+        onOpenAsrManager();
       }
       setError(msg);
       setMeta(null);
@@ -464,15 +559,15 @@ export function SttScreen({
                 Speech to text
               </h2>
               <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">
-                Download Whisper large-v3-turbo (~1.6 GB) to transcribe
-                recordings, uploads, and generated takes locally.
+                Download a model to transcribe audio and video. Whisper Turbo is
+                a good default.
               </p>
               {statusError ? (
                 <p className="text-[12px] text-[var(--color-danger)]">{statusError}</p>
               ) : null}
             </div>
-            <Button size="lg" onClick={onRequestWhisperDownload}>
-              Download Whisper
+            <Button size="lg" onClick={onOpenAsrManager}>
+              Choose model
             </Button>
           </div>
         ) : (
@@ -480,10 +575,6 @@ export function SttScreen({
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <span className="text-[13px] font-medium text-[var(--color-fg)]">
                 Transcript
-              </span>
-              <span className="text-[11px] text-[var(--color-faint)]">
-                {asr?.display_name ?? "Whisper"}
-                {asr?.loaded ? " · loaded" : " · ready"}
               </span>
               <div className="ml-auto flex flex-wrap gap-1.5">
                 <Button
@@ -590,7 +681,7 @@ export function SttScreen({
                 <div className="ml-auto min-w-0 pt-5 text-right text-[11px] text-[var(--color-faint)]">
                   {busy ? (
                     <span className="font-mono tabular-nums text-[var(--color-muted)]">
-                      Transcribing… {elapsedSec}s
+                      {(meta ?? "Transcribing…").replace(/\…$/, "")}… {elapsedSec}s
                     </span>
                   ) : meta ? (
                     <span className="font-mono tabular-nums" title={meta}>
@@ -631,8 +722,9 @@ export function SttScreen({
                   disabled={locked}
                   onClick={() => fileInputRef.current?.click()}
                   icon={UploadSimple}
+                  title="Upload audio or video"
                 >
-                  Upload
+                  Audio / video
                 </Button>
                 <input
                   ref={fileInputRef}
@@ -704,8 +796,8 @@ export function SttScreen({
             </div>
           ) : source.kind === "none" ? (
             <p className="mb-4 text-[12px] leading-relaxed text-[var(--color-faint)]">
-              Record from your mic, upload a file, or send a take from the
-              Player.
+              Record from your mic, upload audio or video (mp4, mov, mkv,
+              webm…), or send a take from the Player.
             </p>
           ) : (
             <div
@@ -715,16 +807,30 @@ export function SttScreen({
               )}
             >
               <div className="flex items-start gap-2">
-                <FileAudio
-                  size={18}
-                  className="mt-0.5 shrink-0 text-[var(--color-muted)]"
-                />
+                {source.kind === "file" && source.mediaKind === "video" ? (
+                  <FileVideo
+                    size={18}
+                    className="mt-0.5 shrink-0 text-[var(--color-muted)]"
+                  />
+                ) : (
+                  <FileAudio
+                    size={18}
+                    className="mt-0.5 shrink-0 text-[var(--color-muted)]"
+                  />
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px] font-medium text-[var(--color-fg)]">
                     {source.label}
                   </div>
                   <div className="mt-0.5 text-[11px] capitalize text-[var(--color-faint)]">
-                    {source.kind === "take" ? "Generated take" : source.kind}
+                    {source.kind === "take"
+                      ? "Generated take"
+                      : source.kind === "file"
+                        ? source.mediaKind
+                        : source.kind}
+                    {source.kind === "file"
+                      ? ` · ${formatBytes(source.file.size)}`
+                      : ""}
                   </div>
                 </div>
                 <button

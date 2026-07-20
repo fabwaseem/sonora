@@ -111,9 +111,16 @@ class VibeVoiceEngine(Engine):
         return self._model_manager.is_loaded
 
     def downloaded(self) -> bool:
+        from backend.scripts.download_models import catalog_filters_for_repo
         from ..model_cache import model_downloaded
 
-        return model_downloaded(self._model_manager.model_id)
+        mid = self._model_manager.model_id
+        allow, ignore = catalog_filters_for_repo(mid)
+        return model_downloaded(
+            mid,
+            allow_patterns=allow,
+            ignore_patterns=ignore,
+        )
 
     def engine_info(self) -> dict[str, Any]:
         """Surface VibeVoice's ModelManager fields to /api/config."""

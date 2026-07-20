@@ -1,9 +1,9 @@
-"""POST /api/asr/transcribe + GET /api/asr/status.
+"""POST /api/asr/transcribe + GET /api/asr/status + model switch.
 
 Weight downloads deliberately have no route here: `api/engines.py`'s
-`/{name}/download` validates against `DOWNLOADABLE` rather than the engine
-registry, so `/api/engines/whisper/download` already drives the shared
-ModelDownloader — and the frontend's DownloadModelDialog works unchanged.
+`/{name}/download` validates against `DOWNLOADABLE` rather than the TTS
+engine registry, so `/api/engines/whisper-turbo/download` (and siblings)
+drive the shared ModelDownloader — same UX as TTS weight jobs.
 """
 
 from __future__ import annotations
@@ -19,7 +19,12 @@ from pydantic import BaseModel
 from ..core.exceptions import TranscriptionCancelled
 from ..services.synth_cache import SynthCache
 from .deps import get_asr_service, get_synth_cache
-from .schemas import AsrStatusResponse, AsrTranscribeResponse
+from .schemas import (
+    AsrActivateBody,
+    AsrEnginesListResponse,
+    AsrStatusResponse,
+    AsrTranscribeResponse,
+)
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["asr"])
@@ -33,6 +38,20 @@ class AsrCancelResponse(BaseModel):
 @router.get("/api/asr/status", response_model=AsrStatusResponse)
 def asr_status(svc=Depends(get_asr_service)) -> AsrStatusResponse:
     return AsrStatusResponse(**svc.status())
+
+
+@router.get("/api/asr/engines", response_model=AsrEnginesListResponse)
+def list_asr_engines(svc=Depends(get_asr_service)) -> AsrEnginesListResponse:
+    st = svc.status()
+    return AsrEnginesListResponse(
+        active=st.get("active") or st.get("name") or "",
+        engines=st.get("engines") or [],
+    )
+
+
+@router.post("/api/asr/activate", response_model=AsrStatusResponse)
+def activate_asr(body: AsrActivateBody, svc=Depends(get_asr_service)) -> AsrStatusResponse:
+    return AsrStatusResponse(**svc.activate(body.name))
 
 
 @router.post("/api/asr/transcribe/cancel", response_model=AsrCancelResponse)

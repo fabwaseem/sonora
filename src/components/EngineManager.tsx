@@ -3,7 +3,6 @@ import {
   CheckCircle,
   CircleNotch,
   DownloadSimple,
-  Package,
   Trash,
   Waveform,
   X,
@@ -11,9 +10,7 @@ import {
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  EngineJobBadge,
   EngineJobDialog,
-  EngineStatusDots,
   type EngineJobKind,
 } from "@/components/EngineJobDialog";
 import type { EngineJobsApi } from "@/hooks/useEngineJobs";
@@ -21,8 +18,9 @@ import {
   DELETABLE,
   INSTALLABLE,
   MODEL_SIZE_LABEL,
+  engineDownloadJobKind,
   enginePrimaryAction,
-  engineWeightsStatusMode,
+  engineStatusLabel,
   type EngineInfo,
 } from "@/lib/backend";
 import { checkForAppUpdate } from "@/lib/updater";
@@ -51,6 +49,7 @@ interface EngineManagerProps {
   onCloseSheet: () => void;
   onClose: () => void;
   onSwitch: (name: string) => Promise<void>;
+  onOpenDownloads?: () => void;
 }
 
 export function EngineManager({
@@ -64,6 +63,7 @@ export function EngineManager({
   onCloseSheet,
   onClose,
   onSwitch,
+  onOpenDownloads,
 }: EngineManagerProps) {
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
@@ -84,7 +84,14 @@ export function EngineManager({
   const runPrimary = async (engine: EngineInfo) => {
     const action = enginePrimaryAction(engine);
     const existing = jobsApi.jobForEngine(engine.name);
-    if (existing?.phase === "running") {
+    if (existing?.phase === "running" || existing?.phase === "queued") {
+      if (
+        (existing.kind === "download" || existing.kind === "install") &&
+        onOpenDownloads
+      ) {
+        onOpenDownloads();
+        return;
+      }
       onOpenSheet({
         kind: existing.kind,
         name: engine.name,
@@ -93,23 +100,34 @@ export function EngineManager({
       return;
     }
     if (action === "active") return;
-    if (action === "install") {
-      onOpenSheet({
-        kind: "install",
-        name: engine.name,
-        displayName: engine.display_name,
-      });
-      return;
-    }
     if (action === "download") {
-      onOpenSheet({
-        kind: "download",
-        name: engine.name,
-        displayName: engine.display_name,
-      });
+      const kind = engineDownloadJobKind(engine) ?? "download";
+      await jobsApi.startJob(kind, engine.name, engine.display_name);
+      onOpenDownloads?.();
       return;
     }
     await onSwitch(engine.name);
+  };
+
+  const openRemove = (engine: EngineInfo) => {
+    if (
+      DELETABLE.has(engine.name) &&
+      (engine.downloaded || Boolean(engine.partial))
+    ) {
+      onOpenSheet({
+        kind: "delete-weights",
+        name: engine.name,
+        displayName: engine.display_name,
+      });
+      return;
+    }
+    if (INSTALLABLE.has(engine.name) && engine.installed) {
+      onOpenSheet({
+        kind: "uninstall",
+        name: engine.name,
+        displayName: engine.display_name,
+      });
+    }
   };
 
   const sheetJob = sheet
@@ -138,13 +156,10 @@ export function EngineManager({
                   Engines
                 </div>
                 <h2 className="font-[family-name:var(--font-display)] text-[20px] font-semibold tracking-tight text-[var(--color-fg)]">
-                  Model manager
+                  Models
                 </h2>
                 <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-[var(--color-muted)]">
-                  <span className="text-[var(--color-fg)]">Install</span> = Python
-                  env · <span className="text-[var(--color-fg)]">Download</span> =
-                  model weights · jobs run in the background so you can keep
-                  generating.
+                  Download a model to use it, or delete it to free space.
                 </p>
               </div>
               <Button
@@ -164,16 +179,24 @@ export function EngineManager({
                 const switching = switchingTo === engine.name;
                 const size = MODEL_SIZE_LABEL[engine.name];
                 const job = jobsApi.jobForEngine(engine.name);
-                const canDelete =
-                  DELETABLE.has(engine.name) &&
-                  engine.downloaded &&
-                  !isActive &&
-                  job?.phase !== "running";
-                const canUninstall =
-                  INSTALLABLE.has(engine.name) &&
-                  engine.installed &&
-                  !isActive &&
-                  job?.phase !== "running";
+                const setupBusy =
+                  job?.phase === "running" || job?.phase === "queued";
+                const status =
+                  job?.phase === "running"
+                    ? "Downloading"
+                    : job?.phase === "queued"
+                      ? "Pending"
+                      : engine.partial
+                        ? "Incomplete"
+                        : engineStatusLabel(engine, isActive);
+                const canRemove =
+                  !setupBusy &&
+                  ((DELETABLE.has(engine.name) &&
+                    (Boolean(engine.partial) ||
+                      (engine.downloaded && !isActive))) ||
+                    (INSTALLABLE.has(engine.name) &&
+                      engine.installed &&
+                      !isActive));
 
                 return (
                   <div
@@ -181,7 +204,6 @@ export function EngineManager({
                     className={cn(
                       "inset flex flex-col gap-2 p-3 sm:flex-row sm:items-stretch sm:justify-between",
                       isActive && "border-[var(--color-accent)]/40",
-                      job?.phase === "running" && "border-[var(--color-accent)]/25",
                     )}
                   >
                     <div className="min-w-0 flex-1">
@@ -203,55 +225,42 @@ export function EngineManager({
                       <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-muted)]">
                         {engine.description}
                       </p>
-                      <div className="mt-2">
-                        <EngineStatusDots
-                          installed={engine.installed}
-                          downloaded={engine.downloaded}
-                          loaded={engine.loaded}
-                          active={isActive}
-                          weightsMode={engineWeightsStatusMode(engine)}
-                        />
+                      <div
+                        className={cn(
+                          "mt-2 text-[10px]",
+                          status === "Ready" || status === "Loaded"
+                            ? "text-[var(--color-success)]"
+                            : status === "Downloading" || status === "Pending"
+                              ? "text-[var(--color-accent)]"
+                              : "text-[var(--color-faint)]",
+                        )}
+                      >
+                        {status}
                       </div>
-                      {job ? (
-                        <EngineJobBadge
-                          job={job}
-                          onOpen={() =>
-                            onOpenSheet({
-                              kind: job.kind,
-                              name: engine.name,
-                              displayName: engine.display_name,
-                            })
-                          }
-                        />
-                      ) : null}
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-col sm:items-stretch">
+                    <div className="flex shrink-0 flex-col gap-1.5 sm:items-stretch">
                       <Button
                         size="sm"
                         title={
-                          action === "install"
-                            ? "Install isolated Python packages (not model weights)"
-                            : action === "download"
-                              ? "Download model weights into the shared cache (with progress)"
-                              : action === "switch"
-                                ? "Make this the active engine"
-                                : undefined
+                          action === "download"
+                            ? "Download"
+                            : action === "switch"
+                              ? "Use this model"
+                              : undefined
                         }
                         disabled={
                           Boolean(switchingTo) ||
-                          (action === "active" && job?.phase !== "running")
+                          (action === "active" && !setupBusy)
                         }
                         icon={
                           switching || job?.phase === "running"
                             ? CircleNotch
-                            : action === "install"
-                              ? Package
-                              : action === "download"
-                                ? DownloadSimple
-                                : action === "active"
-                                  ? CheckCircle
-                                  : Waveform
+                            : action === "download" || job?.phase === "queued"
+                              ? DownloadSimple
+                              : action === "active"
+                                ? CheckCircle
+                                : Waveform
                         }
                         className={
                           switching || job?.phase === "running"
@@ -263,74 +272,42 @@ export function EngineManager({
                         {switching
                           ? "Switching…"
                           : job?.phase === "running"
-                            ? "In progress"
-                            : action === "active"
-                              ? "Current"
-                              : action === "install"
-                                ? "Install env"
-                                : action === "download"
-                                  ? "Download weights"
-                                  : "Switch"}
+                            ? "Downloading"
+                            : job?.phase === "queued"
+                              ? "Pending"
+                              : action === "active"
+                                ? "Current"
+                          : action === "download"
+                            ? engine.partial
+                              ? "Resume"
+                              : "Download"
+                            : "Use"}
                       </Button>
 
-                      <div className="flex gap-1.5">
-                        {canDelete ? (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            icon={Trash}
-                            title="Delete weights"
-                            disabled={Boolean(switchingTo)}
-                            onClick={() =>
-                              onOpenSheet({
-                                kind: "delete-weights",
-                                name: engine.name,
-                                displayName: engine.display_name,
-                              })
-                            }
-                          >
-                            Weights
-                          </Button>
-                        ) : null}
-                        {canUninstall ? (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            icon={Package}
-                            title="Uninstall environment"
-                            disabled={Boolean(switchingTo)}
-                            onClick={() =>
-                              onOpenSheet({
-                                kind: "uninstall",
-                                name: engine.name,
-                                displayName: engine.display_name,
-                              })
-                            }
-                          >
-                            Uninstall
-                          </Button>
-                        ) : null}
-                      </div>
+                      {canRemove ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon={Trash}
+                          title="Delete"
+                          disabled={Boolean(switchingTo)}
+                          onClick={() => openRemove(engine)}
+                        >
+                          Delete
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 );
               })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] px-5 py-3">
-              <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-[var(--color-faint)]">
-                <span className="text-[var(--color-muted)]">Install env</span> —
-                Chatterbox, OmniVoice, VoxCPM, Qwen (isolated packages).{" "}
-                <span className="text-[var(--color-muted)]">Download weights</span>{" "}
-                — VibeVoice, Kokoro, Chatterbox, OmniVoice, VoxCPM, Qwen (progress
-                bar). After Install, weight download starts automatically when
-                needed.
-                {updateMsg ? (
-                  <span className="mt-1 block text-[var(--color-muted)]">
-                    {updateMsg}
-                  </span>
-                ) : null}
-              </p>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--color-border)] px-5 py-3">
+              {updateMsg ? (
+                <p className="mr-auto min-w-0 flex-1 text-[11px] leading-relaxed text-[var(--color-muted)]">
+                  {updateMsg}
+                </p>
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
@@ -346,24 +323,18 @@ export function EngineManager({
         </div>
       ) : null}
 
-      {sheet ? (
+      {sheet &&
+      (sheet.kind === "uninstall" || sheet.kind === "delete-weights") ? (
         <EngineJobDialog
           kind={sheet.kind}
           engineName={sheet.name}
           displayName={sheet.displayName}
           job={sheetJob}
           autoStart={sheet.autoStart}
-          onStart={async () => {
-            await jobsApi.startJob(sheet.kind, sheet.name, sheet.displayName);
+          onStart={async (opts) => {
+            await jobsApi.startJob(sheet.kind, sheet.name, sheet.displayName, opts);
           }}
           onHide={onCloseSheet}
-          onCancel={
-            sheet.kind === "download"
-              ? async () => {
-                  await jobsApi.cancelJob("download", sheet.name);
-                }
-              : undefined
-          }
           onDismiss={() => {
             const key = `${sheet.kind}:${sheet.name}`;
             jobsApi.dismissJob(key);

@@ -30,6 +30,8 @@ python-multipart>=0.0.9
 soundfile>=0.12.1
 numpy>=1.26,<3.0
 scipy>=1.11
+# Bundled ffmpeg binary used when system ffmpeg is missing (video → STT).
+imageio-ffmpeg>=0.5.1
 
 # Avatar image optimize (custom voice portraits)
 Pillow>=10.0.0

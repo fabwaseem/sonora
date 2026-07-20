@@ -57,16 +57,22 @@ def _wav_bytes(secs: float = 1.0) -> bytes:
 
 def _client_with_stub(tmp_path):
     client = _make_client(tmp_path / "v", tmp_path / "u")
-    client.app.state.asr_service._engine = _StubAsr()
+    svc = client.app.state.asr_service
+    svc._manager = None
+    svc._engine_fallback = _StubAsr()
     return client
 
 
 def test_whisper_in_catalog_and_downloadable():
     from backend.scripts.download_models import MODEL_CATALOG
     from backend.services.model_download import DOWNLOADABLE
+    from backend.core.asr.catalog import ASR_CATALOG
 
     assert MODEL_CATALOG["whisper"]["repo_id"] == "openai/whisper-large-v3-turbo"
+    assert MODEL_CATALOG["whisper-turbo"]["repo_id"] == "openai/whisper-large-v3-turbo"
     assert "whisper" in DOWNLOADABLE
+    assert "whisper-turbo" in DOWNLOADABLE
+    assert set(ASR_CATALOG) <= DOWNLOADABLE
 
 
 def test_engines_download_route_accepts_whisper(tmp_path):
@@ -74,12 +80,15 @@ def test_engines_download_route_accepts_whisper(tmp_path):
     so Whisper reuses it without being a TTS engine."""
     client = _make_client(tmp_path / "v", tmp_path / "u")
     assert client.get("/api/engines/whisper/download").status_code == 200
+    assert client.get("/api/engines/whisper-turbo/download").status_code == 200
+    assert client.get("/api/engines/whisper-tiny/download").status_code == 200
 
 
 def test_whisper_is_not_in_the_engine_selector(tmp_path):
     client = _make_client(tmp_path / "v", tmp_path / "u")
     names = {e["name"] for e in client.get("/api/engines").json()["engines"]}
     assert "whisper" not in names
+    assert "whisper-turbo" not in names
 
 
 def test_asr_status(tmp_path):
@@ -99,9 +108,30 @@ def test_asr_status_exposes_real_engine_metadata(tmp_path):
     """Regression: the card needs these from the real engine, not the stub."""
     client = _make_client(tmp_path / "v", tmp_path / "u")
     body = client.get("/api/asr/status").json()
-    assert body["name"] == "whisper"
-    assert body["display_name"] == "Whisper large-v3-turbo"
+    assert body["name"] == "whisper-turbo"
+    assert body["display_name"] == "Whisper Turbo"
     assert body["license"] == "MIT"
+    assert body["tier"] == "balanced"
+    assert len(body["engines"]) >= 5
+    assert any(e["name"] == "whisper-large-v3" for e in body["engines"])
+
+
+def test_asr_activate_switches_model(tmp_path):
+    client = _make_client(tmp_path / "v", tmp_path / "u")
+    r = client.post("/api/asr/activate", json={"name": "whisper-tiny"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["name"] == "whisper-tiny"
+    assert body["active"] == "whisper-tiny"
+    listed = client.get("/api/asr/engines").json()
+    assert listed["active"] == "whisper-tiny"
+    assert any(e["active"] and e["name"] == "whisper-tiny" for e in listed["engines"])
+
+
+def test_asr_activate_unknown_is_404(tmp_path):
+    client = _make_client(tmp_path / "v", tmp_path / "u")
+    r = client.post("/api/asr/activate", json={"name": "nope"})
+    assert r.status_code == 404
 
 
 def test_transcribe_requires_exactly_one_source(tmp_path):

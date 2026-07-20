@@ -17,10 +17,12 @@ from collections import deque
 from typing import Callable, Deque, Optional, Tuple
 
 from backend.scripts.download_models import MODEL_CATALOG
+from backend.core.asr.catalog import asr_download_keys
 
 #: Engines whose weights this downloader can fetch (shared HF cache).
 #: Includes isolated-venv engines (omnivoice/voxcpm/qwen/chatterbox) so the UI
-#: can pre-fetch with a progress bar before first load.
+#: can pre-fetch with a progress bar before first load. ASR Whisper sizes are
+#: included so STT models share the same download UX.
 DOWNLOADABLE: frozenset[str] = frozenset(
     {
         "vibevoice",
@@ -29,9 +31,8 @@ DOWNLOADABLE: frozenset[str] = frozenset(
         "omnivoice",
         "voxcpm",
         "qwen",
-        "whisper",
     }
-)
+) | asr_download_keys()
 
 _MAX_LOG_LINES = 500
 _SPEED_WINDOW = 30  # number of (ts, bytes) samples kept for speed/ETA
@@ -97,7 +98,7 @@ class ModelDownloader:
         with self._lock:
             return self._snapshot_locked()
 
-    def start(self, engine: str) -> dict:
+    def start(self, engine: str, *, force_fresh: bool = False) -> dict:
         if engine not in DOWNLOADABLE:
             raise ValueError(f"{engine} is not downloadable")
         with self._lock:
@@ -120,7 +121,9 @@ class ModelDownloader:
             self._samples.clear()
             self._samples.append((self._clock(), 0))
             self._thread = threading.Thread(
-                target=self._run, args=(repo_id,), daemon=True
+                target=self._run,
+                args=(repo_id, force_fresh),
+                daemon=True,
             )
             self._thread.start()
             return self._snapshot_locked()
@@ -138,17 +141,39 @@ class ModelDownloader:
             if len(self._log_lines) > _MAX_LOG_LINES:
                 del self._log_lines[: len(self._log_lines) - _MAX_LOG_LINES]
             snap = self._snapshot_locked()
-        proc = self._worker_proc
+            proc = self._worker_proc
+            thread = self._thread
         if proc is not None and proc.is_alive():
             try:
                 proc.terminate()
             except Exception:  # noqa: BLE001
                 pass
+            try:
+                proc.join(timeout=8)
+            except Exception:  # noqa: BLE001
+                pass
+            if proc.is_alive():
+                try:
+                    proc.kill()
+                    proc.join(timeout=2)
+                except Exception:  # noqa: BLE001
+                    pass
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3)
+        time.sleep(0.25)  # let Windows release .incomplete handles
         return snap
 
     # -- internals
-    def _run(self, repo_id: str) -> None:
+    def _run(self, repo_id: str, force_fresh: bool = False) -> None:
+        from backend.core.model_cache import wipe_repo_cache
+
         try:
+            if force_fresh:
+                self._log("Clearing incomplete download…")
+                try:
+                    wipe_repo_cache(repo_id)
+                except Exception as exc:  # noqa: BLE001
+                    self._log(f"Clear warning: {exc}")
             self._runner(repo_id, Progress(self))
         except DownloadCancelled:
             with self._lock:
@@ -159,14 +184,55 @@ class ModelDownloader:
                     self._log_lines.append("Download cancelled.")
             return
         except Exception as exc:  # noqa: BLE001
-            with self._lock:
-                if self._state == "cancelled" or self._cancel.is_set():
+            if self._cancel.is_set():
+                with self._lock:
+                    if self._state != "cancelled":
+                        self._state = "cancelled"
+                        self._error = "Cancelled"
+                        self._returncode = -2
+                return
+            # Resume failed or corrupt partial — wipe and retry once from scratch.
+            if not force_fresh:
+                self._log(
+                    f"Download failed ({exc}). Clearing incomplete files and retrying…"
+                )
+                try:
+                    wipe_repo_cache(repo_id)
+                except Exception as wipe_exc:  # noqa: BLE001
+                    self._log(f"Clear failed: {wipe_exc}")
+                    with self._lock:
+                        self._error = str(exc)
+                        self._log_lines.append(f"[download error] {exc}")
+                        self._state = "error"
+                        self._returncode = -1
                     return
-                self._error = str(exc)
-                self._log_lines.append(f"[download error] {exc}")
-                self._state = "error"
-                self._returncode = -1
-            return
+                try:
+                    self._runner(repo_id, Progress(self))
+                except DownloadCancelled:
+                    with self._lock:
+                        self._state = "cancelled"
+                        self._error = "Cancelled"
+                        self._returncode = -2
+                        self._log_lines.append("Download cancelled.")
+                    return
+                except Exception as retry_exc:  # noqa: BLE001
+                    with self._lock:
+                        if self._cancel.is_set() or self._state == "cancelled":
+                            return
+                        self._error = str(retry_exc)
+                        self._log_lines.append(f"[download error] {retry_exc}")
+                        self._state = "error"
+                        self._returncode = -1
+                    return
+            else:
+                with self._lock:
+                    if self._state == "cancelled" or self._cancel.is_set():
+                        return
+                    self._error = str(exc)
+                    self._log_lines.append(f"[download error] {exc}")
+                    self._state = "error"
+                    self._returncode = -1
+                return
         with self._lock:
             if self._state == "cancelled" or self._cancel.is_set():
                 return
@@ -225,27 +291,18 @@ class ModelDownloader:
         }
 
 
-def _catalog_entry(repo_id: str) -> dict | None:
-    for entry in MODEL_CATALOG.values():
-        if entry.get("repo_id") == repo_id:
-            return entry
-    return None
-
-
 def _catalog_allow_patterns(repo_id: str) -> list[str] | None:
-    entry = _catalog_entry(repo_id)
-    if not entry:
-        return None
-    patterns = entry.get("allow_patterns")
-    return list(patterns) if patterns else None
+    from backend.scripts.download_models import catalog_filters_for_repo
+
+    allow, _ignore = catalog_filters_for_repo(repo_id)
+    return allow
 
 
 def _catalog_ignore_patterns(repo_id: str) -> list[str] | None:
-    entry = _catalog_entry(repo_id)
-    if not entry:
-        return None
-    patterns = entry.get("ignore_patterns")
-    return list(patterns) if patterns else None
+    from backend.scripts.download_models import catalog_filters_for_repo
+
+    _allow, ignore = catalog_filters_for_repo(repo_id)
+    return ignore
 
 
 def _matches_patterns(filename: str, patterns: list[str]) -> bool:

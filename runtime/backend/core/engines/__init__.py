@@ -227,6 +227,26 @@ class Engine(abc.ABC):
 
     def info(self) -> dict[str, Any]:
         """Public info dict for the /api/engines endpoint."""
+        downloaded = self.downloaded()
+        partial = False
+        if not downloaded:
+            mid = getattr(self, "_model_id", None)
+            if isinstance(mid, str) and mid:
+                try:
+                    from backend.core.model_cache import model_cache_state
+                    from backend.scripts.download_models import catalog_filters_for_repo
+
+                    allow, ignore = catalog_filters_for_repo(mid)
+                    partial = (
+                        model_cache_state(
+                            mid,
+                            allow_patterns=allow,
+                            ignore_patterns=ignore,
+                        )
+                        == "partial"
+                    )
+                except Exception:  # noqa: BLE001
+                    partial = False
         return {
             "name": self.name,
             "display_name": self.display_name,
@@ -235,7 +255,8 @@ class Engine(abc.ABC):
             "model_url": self.model_url,
             "loaded": self.is_loaded(),
             "installed": self.installed(),
-            "downloaded": self.downloaded(),
+            "downloaded": downloaded,
+            "partial": partial,
             "supports_voice_cloning": self.supports_voice_cloning(),
             "supports_streaming": self.supports_streaming(),
             "sample_rate": self.sample_rate(),

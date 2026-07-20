@@ -266,10 +266,29 @@ def test_parse_model_selection_rejects_unknown():
 
 
 def test_catalog_has_expected_engines():
-    # "whisper" is ASR, not a TTS engine, but it rides the same weight downloader.
-    assert set(dm.MODEL_CATALOG) == {"vibevoice", "kokoro", "chatterbox", "omnivoice", "voxcpm", "qwen", "whisper"}
+    # ASR Whisper sizes ride the same weight downloader as TTS engines.
+    assert set(dm.MODEL_CATALOG) == {
+        "vibevoice",
+        "kokoro",
+        "chatterbox",
+        "omnivoice",
+        "voxcpm",
+        "qwen",
+        "whisper",
+        "whisper-tiny",
+        "whisper-small",
+        "whisper-turbo",
+        "whisper-distil",
+        "whisper-large-v3",
+    }
     assert dm.MODEL_CATALOG["kokoro"]["repo_id"] == "hexgrad/Kokoro-82M"
     assert dm.MODEL_CATALOG["omnivoice"]["repo_id"] == "k2-fsa/OmniVoice"
+    assert dm.MODEL_CATALOG["whisper-turbo"]["repo_id"] == "openai/whisper-large-v3-turbo"
+    # Large-v3 Hub dump is ~25 GB; we only fetch transformers safetensors (~3 GB).
+    assert "model.safetensors" in dm.MODEL_CATALOG["whisper-large-v3"]["allow_patterns"]
+    assert "pytorch_model.bin" not in dm.MODEL_CATALOG["whisper-large-v3"]["allow_patterns"]
+    allow, _ = dm.catalog_filters_for_repo("openai/whisper-large-v3")
+    assert allow is not None and "model.safetensors" in allow
 
 
 def test_catalog_entries_are_complete():
@@ -501,6 +520,38 @@ def test_repo_total_bytes_sums_siblings(monkeypatch):
     import huggingface_hub
     monkeypatch.setattr(huggingface_hub, "HfApi", lambda: _Api())
     assert md._repo_total_bytes("x") == 1000
+
+
+def test_repo_total_bytes_respects_allow_patterns(monkeypatch):
+    import backend.services.model_download as md
+
+    class _Sib:
+        def __init__(self, n, s):
+            self.rfilename, self.size, self.lfs = n, s, None
+
+    class _Api:
+        def model_info(self, *a, **kw):
+            return type(
+                "I",
+                (),
+                {
+                    "siblings": [
+                        _Sib("model.safetensors", 3_000_000_000),
+                        _Sib("flax_model.msgpack", 6_000_000_000),
+                        _Sib("pytorch_model.bin", 3_000_000_000),
+                        _Sib("config.json", 1000),
+                    ]
+                },
+            )()
+
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda: _Api())
+    total = md._repo_total_bytes(
+        "openai/whisper-large-v3",
+        allow_patterns=["model.safetensors", "config.json"],
+    )
+    assert total == 3_000_001_000
 
 
 def test_no_music_engine_registered():

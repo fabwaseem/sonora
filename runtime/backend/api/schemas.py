@@ -198,8 +198,24 @@ class VoiceTranscribeResponse(BaseModel):
     language: str
 
 
+class AsrEngineInfoModel(BaseModel):
+    name: str
+    display_name: str = ""
+    description: str = ""
+    license: str = ""
+    model_url: str = ""
+    model_id: str = ""
+    loaded: bool = False
+    downloaded: bool = False
+    partial: bool = False
+    active: bool = False
+    size: str = ""
+    tier: str = ""
+    languages: list[EngineLanguageModel] = []
+
+
 class AsrStatusResponse(BaseModel):
-    name: str = "whisper"
+    name: str = "whisper-turbo"
     model_id: str
     display_name: str = ""
     description: str = ""
@@ -207,7 +223,25 @@ class AsrStatusResponse(BaseModel):
     model_url: str = ""
     loaded: bool
     downloaded: bool
+    partial: bool = False
     languages: list[EngineLanguageModel] = []
+    max_upload_mb: int = 500
+    max_duration_sec: int = 3600
+    supported_formats: list[str] = []
+    video_formats: list[str] = []
+    active: str = ""
+    size: str = ""
+    tier: str = ""
+    engines: list[AsrEngineInfoModel] = []
+
+
+class AsrEnginesListResponse(BaseModel):
+    active: str
+    engines: list[AsrEngineInfoModel]
+
+
+class AsrActivateBody(BaseModel):
+    name: str
 
 
 class SynthBase64Response(BaseModel):

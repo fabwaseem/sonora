@@ -1,9 +1,6 @@
 export type BootTone = "checking" | "starting" | "connecting";
 
-const COPY: Record<
-  BootTone,
-  { title: string; subtitle: string }
-> = {
+const COPY: Record<BootTone, { title: string; subtitle: string }> = {
   checking: {
     title: "Getting things ready",
     subtitle: "Making sure Sonora is set up on this computer.",
@@ -51,9 +48,16 @@ export function BootScreen({ tone = "starting" }: BootScreenProps) {
           {subtitle}
         </p>
 
-        <div className="boot-wave mt-8 flex h-8 items-end justify-center gap-1.5" aria-hidden>
+        <div
+          className="boot-wave mt-8 flex h-8 items-end justify-center gap-1.5"
+          aria-hidden
+        >
           {Array.from({ length: 5 }, (_, i) => (
-            <span key={i} className="boot-bar" style={{ animationDelay: `${i * 0.12}s` }} />
+            <span
+              key={i}
+              className="boot-bar"
+              style={{ animationDelay: `${i * 0.12}s` }}
+            />
           ))}
         </div>
 
@@ -62,11 +66,6 @@ export function BootScreen({ tone = "starting" }: BootScreenProps) {
           <span className="boot-dot" style={{ animationDelay: "0.2s" }} />
           <span className="boot-dot" style={{ animationDelay: "0.4s" }} />
         </div>
-
-        <p className="mt-10 text-[11px] text-[var(--color-faint)]">
-          by{" "}
-          <span className="text-[var(--color-muted)]">@fabwaseem</span>
-        </p>
       </div>
     </div>
   );

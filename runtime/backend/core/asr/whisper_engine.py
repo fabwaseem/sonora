@@ -65,18 +65,46 @@ def _chunks_to_segments(chunks: list[dict[str, Any]] | None) -> list[AsrSegment]
 
 
 class WhisperEngine(AsrEngine):
-    name = "whisper"
-    display_name = "Whisper large-v3-turbo"
+    """HF transformers Whisper pipeline — one instance per catalog model."""
+
+    name = "whisper-turbo"
+    display_name = "Whisper Turbo"
     description = "OpenAI's speech-to-text model. 99 languages, 16 kHz mono input."
     license = "MIT"
     model_url = "https://huggingface.co/openai/whisper-large-v3-turbo"
 
-    def __init__(self, model_id: str = MODEL_ID, device_request: str = "cuda") -> None:
+    def __init__(
+        self,
+        model_id: str = MODEL_ID,
+        device_request: str = "cuda",
+        *,
+        name: str | None = None,
+        display_name: str | None = None,
+        description: str | None = None,
+        model_url: str | None = None,
+        license: str | None = None,
+        size_label: str = "",
+        tier: str = "",
+    ) -> None:
         self._model_id = model_id
         self._device_request = device_request
         self._model = None
         self._processor = None
         self._pipe = None
+        self.size_label = size_label
+        self.tier = tier
+        if name is not None:
+            self.name = name
+        if display_name is not None:
+            self.display_name = display_name
+        if description is not None:
+            self.description = description
+        if model_url is not None:
+            self.model_url = model_url
+        if license is not None:
+            self.license = license
+        if not self.model_url:
+            self.model_url = f"https://huggingface.co/{model_id}"
 
     # -- lifecycle
     def _device(self) -> str:
@@ -135,9 +163,15 @@ class WhisperEngine(AsrEngine):
         return _SAMPLE_RATE
 
     def downloaded(self) -> bool:
+        from backend.scripts.download_models import catalog_filters_for_repo
         from ..model_cache import model_downloaded
 
-        return model_downloaded(self._model_id)
+        allow, ignore = catalog_filters_for_repo(self._model_id)
+        return model_downloaded(
+            self._model_id,
+            allow_patterns=allow,
+            ignore_patterns=ignore,
+        )
 
     def languages(self) -> list[dict[str, str]]:
         """Whisper's language table.

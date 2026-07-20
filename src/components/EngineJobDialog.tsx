@@ -20,24 +20,24 @@ export type EngineJobKind =
   | "delete-weights";
 
 const TITLES: Record<EngineJobKind, string> = {
-  install: "Install engine",
-  download: "Download weights",
-  uninstall: "Uninstall engine",
-  "delete-weights": "Delete weights",
+  install: "Download",
+  download: "Download",
+  uninstall: "Delete",
+  "delete-weights": "Delete",
 };
 
 const CONFIRM_COPY: Record<
   EngineJobKind,
   (name: string, size: string) => string
 > = {
-  install: (name) =>
-    `Install the isolated Python environment for ${name} (packages + torch — not the model weights). This can take several minutes. You can hide this and keep using the app.`,
+  install: (name, size) =>
+    `Download ${name}${size ? ` (${size})` : ""}? This may take a few minutes.`,
   download: (name, size) =>
-    `Download model weights for ${name}${size ? ` (${size})` : ""} into the shared cache. Separate from the Python env install. You can hide this and keep generating with your current engine.`,
+    `Download ${name}${size ? ` (${size})` : ""}?`,
   uninstall: (name) =>
-    `Remove the isolated environment for ${name}. Model weights are kept unless you also delete them.`,
+    `Delete ${name} from this computer?`,
   "delete-weights": (name) =>
-    `Delete downloaded weights for ${name} from disk. You can download them again later.`,
+    `Delete ${name} from this computer? You can download it again later.`,
 };
 
 interface EngineJobDialogProps {
@@ -48,7 +48,7 @@ interface EngineJobDialogProps {
   job: EngineJob | null;
   /** When true, skip confirm and begin immediately (chained install→download). */
   autoStart?: boolean;
-  onStart: () => Promise<void>;
+  onStart: (opts?: { forceFresh?: boolean }) => Promise<void>;
   /** Hide without canceling — job keeps running. */
   onHide: () => void;
   /** Cancel an in-flight download (weights only). */
@@ -69,7 +69,10 @@ export function EngineJobDialog({
 }: EngineJobDialogProps) {
   const needsConfirm =
     !autoStart &&
-    (kind === "download" || kind === "uninstall" || kind === "delete-weights");
+    (kind === "install" ||
+      kind === "download" ||
+      kind === "uninstall" ||
+      kind === "delete-weights");
   const [confirming, setConfirming] = useState(
     needsConfirm && (!job || job.phase !== "running"),
   );
@@ -99,17 +102,18 @@ export function EngineJobDialog({
   }, [job?.log]);
 
   const busy = job?.phase === "running" || starting || (autoStart && !job);
+  const queued = job?.phase === "queued";
   const destructive = kind === "uninstall" || kind === "delete-weights";
   const phase = job?.phase;
   const showError = phase === "error";
   const showDone = phase === "done";
-  const showBusy = busy && !showError;
+  const showBusy = busy && !showError && !queued;
 
-  const begin = async () => {
+  const begin = async (opts?: { forceFresh?: boolean }) => {
     setStarting(true);
     setConfirming(false);
     try {
-      await onStart();
+      await onStart(opts);
     } finally {
       setStarting(false);
     }
@@ -150,7 +154,7 @@ export function EngineJobDialog({
             size="icon-sm"
             icon={X}
             onClick={onHide}
-            title="Hide — job keeps running"
+            title="Close"
           />
         </div>
 
@@ -158,6 +162,11 @@ export function EngineJobDialog({
           {confirming && !job ? (
             <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">
               {CONFIRM_COPY[kind](displayName, size)}
+            </p>
+          ) : queued ? (
+            <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">
+              {job?.message ?? "Queued"} — starts after the current download
+              finishes.
             </p>
           ) : (
             <>
@@ -212,14 +221,6 @@ export function EngineJobDialog({
                 </div>
               ) : null}
 
-              {busy ? (
-                <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">
-                  {kind === "download"
-                    ? "This runs in the background. Hide to keep generating, or Cancel to stop the download."
-                    : "This runs in the background. Hide to keep generating with your current engine — progress stays on the Engines button."}
-                </p>
-              ) : null}
-
               {job?.error ? (
                 <div className="rounded-[10px] border border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10 px-3 py-2 text-[12px] text-[var(--color-danger)] select-text">
                   {job.error}
@@ -234,10 +235,10 @@ export function EngineJobDialog({
                 {!job?.log?.length ? (
                   <span className="text-[var(--color-faint)]">
                     {showBusy
-                      ? "Waiting for progress…"
+                      ? "Waiting…"
                       : showError
-                        ? "No log captured — see the error above."
-                        : "Log output…"}
+                        ? "No log."
+                        : "Log…"}
                   </span>
                 ) : (
                   <pre className="m-0 whitespace-pre-wrap break-all">
@@ -260,19 +261,27 @@ export function EngineJobDialog({
                 icon={destructive ? Trash : DownloadSimple}
                 onClick={() => void begin()}
               >
-                {kind === "download"
+                {kind === "download" || kind === "install"
                   ? "Download"
-                  : kind === "uninstall"
-                    ? "Uninstall"
-                    : "Delete"}
+                  : "Delete"}
               </Button>
             </>
+          ) : queued ? (
+            <Button variant="default" onClick={onHide}>
+              Close
+            </Button>
           ) : (
             <>
               {phase === "error" ? (
                 <Button
                   variant="secondary"
-                  onClick={() => void begin()}
+                  onClick={() =>
+                    void begin(
+                      kind === "download" || kind === "install"
+                        ? { forceFresh: true }
+                        : undefined,
+                    )
+                  }
                   icon={CircleNotch}
                 >
                   Retry
@@ -290,7 +299,7 @@ export function EngineJobDialog({
                       disabled={cancelling}
                       onClick={() => void requestCancel()}
                     >
-                      {cancelling ? "Cancelling…" : "Cancel download"}
+                      {cancelling ? "Cancelling…" : "Cancel"}
                     </Button>
                   ) : null}
                   <Button
@@ -298,7 +307,7 @@ export function EngineJobDialog({
                     icon={ArrowSquareOut}
                     onClick={onHide}
                   >
-                    Hide & continue
+                    Close
                   </Button>
                 </>
               )}
@@ -326,10 +335,10 @@ export function EngineStatusDots({
 }) {
   const weightsLabel =
     downloaded || weightsMode === "ready"
-      ? "weights"
+      ? "Downloaded"
       : weightsMode === "lazy"
-        ? "on first use"
-        : "no weights";
+        ? "Auto"
+        : "Not downloaded";
   const weightsOk = downloaded || weightsMode === "lazy" || weightsMode === "ready";
 
   return (
@@ -338,13 +347,9 @@ export function EngineStatusDots({
         className={cn(
           installed ? "text-[var(--color-success)]" : "text-[var(--color-faint)]",
         )}
-        title={
-          installed
-            ? "Python environment is installed"
-            : "Needs Install (isolated packages)"
-        }
+        title={installed ? "Installed" : "Needs install"}
       >
-        {installed ? "env" : "no env"}
+        {installed ? "Installed" : "Not installed"}
       </span>
       <span>·</span>
       <span
@@ -353,10 +358,10 @@ export function EngineStatusDots({
         )}
         title={
           downloaded
-            ? "Model weights are on disk"
+            ? "Downloaded"
             : weightsMode === "lazy"
-              ? "Weights download automatically the first time you generate"
-              : "Needs Download (model weights)"
+              ? "Downloads on first use"
+              : "Needs download"
         }
       >
         {weightsLabel}
@@ -365,7 +370,7 @@ export function EngineStatusDots({
         <>
           <span>·</span>
           <span className="text-[var(--color-accent)]">
-            {loaded ? "loaded" : "lazy"}
+            {loaded ? "Loaded" : "Ready"}
           </span>
         </>
       ) : null}
@@ -384,29 +389,19 @@ export function EngineJobBadge({
   const pct =
     job.percent != null ? Math.round(Math.min(100, Math.max(0, job.percent))) : null;
   const label =
-    job.phase === "done"
-      ? job.kind === "download"
-        ? "Downloaded"
-        : job.kind === "install"
-          ? "Installed"
-          : job.kind === "uninstall"
-            ? "Uninstalled"
-            : "Deleted"
-      : job.phase === "error"
-        ? job.kind === "download"
-          ? "Download failed"
-          : job.kind === "install"
-            ? "Install failed"
-            : job.kind === "uninstall"
-              ? "Uninstall failed"
-              : "Delete failed"
-        : job.kind === "download"
-          ? "Downloading"
-          : job.kind === "install"
-            ? "Installing"
-            : job.kind === "uninstall"
-              ? "Uninstalling"
-              : "Deleting";
+    job.phase === "queued"
+      ? job.message || "Queued"
+      : job.phase === "done"
+        ? job.kind === "download" || job.kind === "install"
+          ? "Downloaded"
+          : "Deleted"
+        : job.phase === "error"
+          ? job.kind === "download" || job.kind === "install"
+            ? "Download failed"
+            : "Delete failed"
+          : job.kind === "download" || job.kind === "install"
+            ? "Downloading"
+            : "Deleting";
 
   return (
     <button
@@ -416,6 +411,8 @@ export function EngineJobBadge({
         "mt-2 w-full rounded-[8px] border px-2 py-1.5 text-left transition-colors",
         job.phase === "running" &&
           "border-[var(--color-accent)]/35 bg-[var(--color-accent-soft)]",
+        job.phase === "queued" &&
+          "border-[var(--color-border)] bg-[var(--color-inset)]",
         job.phase === "done" &&
           "border-[var(--color-success)]/35 bg-[var(--color-success)]/10",
         job.phase === "error" &&
@@ -426,6 +423,8 @@ export function EngineJobBadge({
         <span className="flex items-center gap-1.5 text-[var(--color-fg)]">
           {job.phase === "running" ? (
             <CircleNotch size={11} className="animate-spin text-[var(--color-accent)]" />
+          ) : job.phase === "queued" ? (
+            <DownloadSimple size={11} className="text-[var(--color-muted)]" />
           ) : job.phase === "done" ? (
             <CheckCircle size={11} className="text-[var(--color-success)]" weight="fill" />
           ) : (

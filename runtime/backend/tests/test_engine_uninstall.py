@@ -14,10 +14,14 @@ def test_chatterbox_downloaded_probes_cache(monkeypatch):
     eng = ce.ChatterboxEngine()
     # Patch the model_cache probe the override delegates to.
     import backend.core.model_cache as mc
-    monkeypatch.setattr(mc, "model_downloaded", lambda repo_id: repo_id == "ResembleAI/chatterbox")
+    monkeypatch.setattr(
+        mc,
+        "model_downloaded",
+        lambda repo_id, **_kw: repo_id == "ResembleAI/chatterbox",
+    )
     assert eng.downloaded() is True
 
-    monkeypatch.setattr(mc, "model_downloaded", lambda repo_id: False)
+    monkeypatch.setattr(mc, "model_downloaded", lambda repo_id, **_kw: False)
     assert eng.downloaded() is False
 
 

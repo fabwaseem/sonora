@@ -5,6 +5,7 @@ import {
   CaretRight,
   CircleNotch,
   ClosedCaptioning,
+  DownloadSimple,
   MagicWand,
   Microphone,
   MusicNotes,
@@ -26,16 +27,24 @@ import { VoicesManagerScreen } from "@/components/VoicesManagerScreen";
 import { VoiceAvatar } from "@/components/VoiceAvatar";
 import { ToastHost, type ToastItem } from "@/components/ToastHost";
 import { EngineManager } from "@/components/EngineManager";
+import { AsrManager } from "@/components/AsrManager";
+import { DownloadsManager } from "@/components/DownloadsManager";
 import type { EngineJobKind } from "@/components/EngineJobDialog";
-import { useEngineJobs } from "@/hooks/useEngineJobs";
+import { useEngineJobs, isAsrJobEngine } from "@/hooks/useEngineJobs";
 import { api as desktopApi } from "@/lib/api";
 import {
   createBackend,
+  ASR_DOWNLOADABLE,
+  ASR_TIER_LABEL,
   DOWNLOADABLE,
-  engineNeedsWeightDownload,
+  INSTALLABLE,
+  asrNeedsWeightDownload,
+  engineDownloadJobKind,
+  engineNeedsDownload,
   enginesForVoice,
   voiceHasSampleAudio,
   voiceUsableByEngine,
+  type AsrEngineInfo,
   type BackendClient,
   type EngineInfo,
   type Voice,
@@ -155,7 +164,14 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
   const [globalBarOpen, setGlobalBarOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [managerOpen, setManagerOpen] = useState(false);
+  const [asrManagerOpen, setAsrManagerOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
+  const [asrSwitchingTo, setAsrSwitchingTo] = useState<string | null>(null);
+  const [asrEngines, setAsrEngines] = useState<AsrEngineInfo[]>([]);
+  const [asrActive, setAsrActive] = useState<string | null>(null);
+  const [asrEpoch, setAsrEpoch] = useState(0);
+  const [sttBusy, setSttBusy] = useState(false);
   const [mode, setMode] = useState<StudioMode>("tts");
   const [langFilter, setLangFilter] = useState<string>("all");
   const [sampleOpen, setSampleOpen] = useState(false);
@@ -362,24 +378,63 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           const eng = await client.listEngines();
           const info = eng.engines.find((e) => e.name === job.engineName);
           if (!info || info.downloaded) {
-            setMeta(`${job.displayName} environment ready.`);
+            setMeta(`${job.displayName} ready.`);
             return;
           }
           await api?.startJob("download", job.engineName, job.displayName);
           setJobSheet(null);
-          setMeta(`Installed ${job.displayName} — downloading weights…`);
+          setMeta(`Downloading ${job.displayName}…`);
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e));
         }
       })();
     } else if (job.kind === "install") {
-      setMeta(`${job.displayName} environment ready.`);
+      setMeta(`${job.displayName} ready.`);
     } else if (job.kind === "download") {
-      if (job.engineName === "whisper") {
-        setMeta(`${job.displayName} ready for speech to text.`);
+      if (ASR_DOWNLOADABLE.has(job.engineName)) {
+        setAsrEpoch((n) => n + 1);
+        void (async () => {
+          try {
+            const st = await client.asrStatus();
+            setAsrEngines(st.engines);
+            setAsrActive(st.active);
+          } catch {
+            /* ignore */
+          }
+        })();
       } else {
-        setMeta(`${job.displayName} weights ready — you can Switch.`);
+        setMeta(`${job.displayName} ready.`);
       }
+    } else if (job.kind === "delete-weights") {
+      if (ASR_DOWNLOADABLE.has(job.engineName)) {
+        setAsrEpoch((n) => n + 1);
+        void (async () => {
+          try {
+            const st = await client.asrStatus();
+            setAsrEngines(st.engines);
+            setAsrActive(st.active);
+          } catch {
+            /* ignore */
+          }
+        })();
+      } else if (INSTALLABLE.has(job.engineName)) {
+        // One Delete removes weights then the env.
+        void (async () => {
+          const api = jobsApiRef.current;
+          try {
+            api?.dismissJob(`delete-weights:${job.engineName}`);
+            const eng = await client.listEngines();
+            const info = eng.engines.find((e) => e.name === job.engineName);
+            if (!info?.installed) return;
+            await api?.startJob("uninstall", job.engineName, job.displayName);
+            setJobSheet(null);
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+          }
+        })();
+      }
+    } else if (job.kind === "uninstall") {
+      /* softRefresh already ran */
     }
   });
   jobsApiRef.current = jobsApi;
@@ -392,7 +447,20 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         try {
           const s = await client.getDownloadStatus(e.name);
           if (cancelled) return;
-          if (s.state === "downloading") {
+          // Global downloader — only adopt the engine that is actually active.
+          if (s.state === "downloading" && s.engine === e.name) {
+            jobsApi.adoptDownload(e.name, e.display_name);
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      for (const e of asrEngines) {
+        if (!ASR_DOWNLOADABLE.has(e.name) || e.downloaded) continue;
+        try {
+          const s = await client.getDownloadStatus(e.name);
+          if (cancelled) return;
+          if (s.state === "downloading" && s.engine === e.name) {
             jobsApi.adoptDownload(e.name, e.display_name);
           }
         } catch {
@@ -404,11 +472,37 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engines.map((e) => `${e.name}:${e.downloaded}`).join("|")]);
+  }, [
+    engines.map((e) => `${e.name}:${e.downloaded}`).join("|"),
+    asrEngines.map((e) => `${e.name}:${e.downloaded}`).join("|"),
+  ]);
 
-  const primaryRunning = jobsApi.runningJobs[0] ?? null;
-  const primaryDone = jobsApi.recentDone[0] ?? null;
-  const primaryError = jobsApi.recentError[0] ?? null;
+  const primaryRunning = jobsApi.activeDownload ?? jobsApi.runningJobs[0] ?? null;
+  const primaryQueued = jobsApi.queuedJobs[0] ?? null;
+  const primarySettled =
+    [...jobsApi.recentDone, ...jobsApi.recentError].sort(
+      (a, b) => b.startedAt - a.startedAt,
+    )[0] ?? null;
+  const primaryDone =
+    primarySettled?.phase === "done" ? primarySettled : null;
+  const primaryError =
+    primarySettled?.phase === "error" ? primarySettled : null;
+  const showDownloadBar = Boolean(
+    primaryRunning || primaryQueued || primarySettled,
+  );
+  const downloadPct =
+    primaryRunning?.percent != null
+      ? Math.min(100, Math.max(0, Math.round(primaryRunning.percent)))
+      : null;
+  // job.meta is "4% · 10 MB / 3.09 GB · 1.0 MB/s · ETA 51:20" — drop leading %.
+  const downloadDetail = primaryRunning?.meta
+    ? primaryRunning.meta.replace(/^\d+%\s*·\s*/, "")
+    : null;
+  const waitingCount = jobsApi.queuedJobs.length;
+
+  const openDownloads = useCallback(() => {
+    setDownloadsOpen(true);
+  }, []);
 
   const switchEngine = useCallback(
     async (name: string) => {
@@ -418,27 +512,23 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         return;
       }
       const target = engines.find((e) => e.name === name);
-      if (target && engineNeedsWeightDownload(target)) {
-        setManagerOpen(true);
-        setJobSheet({
-          kind: "download",
-          name,
-          displayName: target.display_name,
-          autoStart: true,
-        });
+      if (target && engineNeedsDownload(target)) {
+        const kind = engineDownloadJobKind(target) ?? "download";
+        void jobsApi.startJob(kind, name, target.display_name);
+        setDownloadsOpen(true);
         return;
       }
 
       setSwitchingTo(name);
       setError(null);
-      setMeta(`Activating ${target?.display_name ?? name}…`);
+      setMeta(`Switching to ${target?.display_name ?? name}…`);
       playerRef.current.stop();
       setLoadedTakeId(null);
       setPlayerTakeId(null);
       try {
         await client.activateEngine(name);
         if (target?.downloaded) {
-          setMeta(`Loading ${target.display_name} into memory…`);
+          setMeta(`Loading ${target.display_name}…`);
           try {
             await client.loadEngine(name);
           } catch {
@@ -454,7 +544,63 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         setSwitchingTo(null);
       }
     },
-    [activeEngine, client, engines, softRefresh],
+    [activeEngine, client, engines, jobsApi, softRefresh],
+  );
+
+  const refreshAsr = useCallback(async () => {
+    try {
+      const st = await client.asrStatus();
+      setAsrEngines(st.engines);
+      setAsrActive(st.active);
+    } catch {
+      /* STT may be unavailable during early boot */
+    }
+  }, [client]);
+
+  const openModelsForEngine = useCallback(
+    (engineName: string) => {
+      if (isAsrJobEngine(engineName)) {
+        void refreshAsr();
+        setMode("stt");
+        setAsrManagerOpen(true);
+        setManagerOpen(false);
+      } else {
+        setMode("tts");
+        setManagerOpen(true);
+        setAsrManagerOpen(false);
+      }
+    },
+    [refreshAsr],
+  );
+
+  const switchAsr = useCallback(
+    async (name: string) => {
+      if (sttBusy) return;
+      if (name === asrActive) {
+        setAsrManagerOpen(false);
+        return;
+      }
+      const target = asrEngines.find((e) => e.name === name);
+      if (target && asrNeedsWeightDownload(target)) {
+        void jobsApi.startJob("download", name, target.display_name);
+        setDownloadsOpen(true);
+        return;
+      }
+      setAsrSwitchingTo(name);
+      setError(null);
+      try {
+        const st = await client.activateAsr(name);
+        setAsrEngines(st.engines);
+        setAsrActive(st.active);
+        setAsrEpoch((n) => n + 1);
+        setAsrManagerOpen(false);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setAsrSwitchingTo(null);
+      }
+    },
+    [asrActive, asrEngines, client, jobsApi, sttBusy],
   );
 
   useEffect(() => {
@@ -462,6 +608,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
     (async () => {
       try {
         await refresh(client);
+        if (!cancelled) await refreshAsr();
       } catch (e) {
         if (!cancelled) {
           setError(e instanceof Error ? e.message : String(e));
@@ -473,9 +620,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       cancelled = true;
       playerRef.current.stop();
     };
-  }, [client, refresh]);
+  }, [client, refresh, refreshAsr]);
 
   const activeInfo = engines.find((e) => e.name === activeEngine) ?? null;
+  const asrInfo =
+    asrEngines.find((e) => e.name === asrActive) ??
+    asrEngines.find((e) => e.active) ??
+    null;
   const supportsCloning = activeInfo?.supports_voice_cloning ?? false;
   const cfgHints = getCfgHints(activeEngine);
   const filterByLang = isFilterLangEngine(activeEngine);
@@ -687,9 +838,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       setPlayerTakeId(takeForSession.id);
       if (mode !== "player") setGlobalBarOpen(true);
 
-      setMeta(
-        `${durationSec.toFixed(1)}s · ${result.inferenceMs} ms${result.cacheHit ? " · cache" : ""}`,
-      );
+      setMeta(`${(result.inferenceMs / 1000).toFixed(1)}s`);
       void softRefresh();
     } catch (e) {
       if (abort.signal.aborted || requestId !== genRequestIdRef.current) {
@@ -1033,49 +1182,124 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg)]">
-      {primaryRunning || primaryDone || primaryError ? (
+      {showDownloadBar ? (
         <button
           type="button"
-          onClick={() => setManagerOpen(true)}
+          onClick={openDownloads}
           className={cn(
-            "mx-3 mt-1 flex items-center gap-2 rounded-[12px] border px-3 py-2 text-left",
-            primaryRunning && "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)]",
-            primaryDone && "border-[var(--color-success)]/35 bg-[var(--color-success)]/10",
-            primaryError && "border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10",
+            "relative mx-3 mt-1 overflow-hidden rounded-[12px] border text-left transition-colors",
+            primaryRunning &&
+              "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)]/40 hover:bg-[var(--color-accent-soft)]/60",
+            !primaryRunning &&
+              primaryQueued &&
+              "border-[var(--color-border)] bg-[var(--color-inset)] hover:bg-[var(--color-surface-2)]",
+            !primaryRunning &&
+              !primaryQueued &&
+              primaryDone &&
+              "border-[var(--color-success)]/35 bg-[var(--color-success)]/10 hover:bg-[var(--color-success)]/15",
+            !primaryRunning &&
+              !primaryQueued &&
+              primaryError &&
+              "border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10 hover:bg-[var(--color-danger)]/15",
           )}
         >
-          {primaryRunning ? (
-            <CircleNotch size={14} className="shrink-0 animate-spin text-[var(--color-accent)]" />
-          ) : primaryDone ? (
-            <span className="text-[var(--color-success)]">✓</span>
-          ) : (
-            <span className="text-[var(--color-danger)]">!</span>
-          )}
-          <div className="min-w-0 flex-1 truncate text-[12px] text-[var(--color-fg)]">
-            {primaryRunning
-              ? `${primaryRunning.displayName} — ${primaryRunning.meta ?? primaryRunning.message}`
-              : primaryDone
-                ? `${primaryDone.displayName} ready`
-                : `${primaryError?.displayName} failed`}
-          </div>
-          {primaryRunning?.percent != null ? (
-            <span className="font-mono text-[12px] text-[var(--color-accent)]">
-              {Math.round(primaryRunning.percent)}%
-            </span>
+          {primaryRunning && downloadPct != null ? (
+            <div
+              className="pointer-events-none absolute inset-y-0 left-0 bg-[var(--color-accent)]/18 transition-[width] duration-300"
+              style={{ width: `${downloadPct}%` }}
+            />
           ) : null}
-          {(primaryDone || primaryError) && (
-            <button
-              type="button"
-              className="text-[var(--color-faint)] hover:text-[var(--color-fg)]"
-              onClick={(e) => {
-                e.stopPropagation();
-                const j = primaryDone ?? primaryError;
-                if (j) jobsApi.dismissJob(j.id);
-              }}
-            >
-              <X size={14} />
-            </button>
-          )}
+          <div className="relative flex items-center gap-3 px-3.5 py-2.5">
+            {primaryRunning ? (
+              <CircleNotch
+                size={16}
+                className="shrink-0 animate-spin text-[var(--color-accent)]"
+              />
+            ) : primaryQueued ? (
+              <DownloadSimple
+                size={16}
+                className="shrink-0 text-[var(--color-muted)]"
+              />
+            ) : primaryDone ? (
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[13px] text-[var(--color-success)]">
+                ✓
+              </span>
+            ) : (
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[13px] font-semibold text-[var(--color-danger)]">
+                !
+              </span>
+            )}
+
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="truncate text-[13px] font-medium text-[var(--color-fg)]">
+                  {primaryRunning
+                    ? primaryRunning.displayName
+                    : primaryQueued
+                      ? primaryQueued.displayName
+                      : primaryDone
+                        ? primaryDone.displayName
+                        : (primaryError?.displayName ?? "Download")}
+                </span>
+                <span className="text-[11px] text-[var(--color-muted)]">
+                  {primaryRunning
+                    ? waitingCount > 0
+                      ? `Downloading · ${waitingCount} waiting`
+                      : "Downloading"
+                    : primaryQueued
+                      ? waitingCount > 1
+                        ? `Queued · +${waitingCount - 1} more`
+                        : "Queued"
+                      : primaryDone
+                        ? "Ready"
+                        : /cancel/i.test(
+                              primaryError?.error ??
+                                primaryError?.message ??
+                                "",
+                            )
+                          ? "Cancelled"
+                          : "Failed"}
+                </span>
+              </div>
+              {primaryRunning && downloadDetail ? (
+                <p className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-[var(--color-faint)]">
+                  {downloadDetail}
+                </p>
+              ) : primaryError?.error && !primaryRunning && !primaryQueued ? (
+                <p className="mt-0.5 truncate text-[11px] text-[var(--color-muted)]">
+                  {primaryError.error}
+                </p>
+              ) : null}
+            </div>
+
+            {primaryRunning && downloadPct != null ? (
+              <span className="shrink-0 font-mono text-[13px] font-semibold tabular-nums text-[var(--color-accent)]">
+                {downloadPct}%
+              </span>
+            ) : null}
+
+            {(primaryDone || primaryError) &&
+            !primaryRunning &&
+            !primaryQueued ? (
+              <button
+                type="button"
+                className="shrink-0 rounded-md p-1 text-[var(--color-faint)] hover:bg-white/5 hover:text-[var(--color-fg)]"
+                title="Dismiss"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const j = primaryDone ?? primaryError;
+                  if (j) jobsApi.dismissJob(j.id);
+                }}
+              >
+                <X size={14} />
+              </button>
+            ) : (
+              <CaretRight
+                size={14}
+                className="shrink-0 text-[var(--color-faint)]"
+              />
+            )}
+          </div>
         </button>
       ) : null}
 
@@ -1126,7 +1350,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 }}
                 disabled={busy}
                 className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:pointer-events-none disabled:opacity-50"
-                title={busy ? "Wait for generation to finish" : "Open engine manager"}
+                title={busy ? "Wait for generation to finish" : "Change model"}
               >
                 <div className="flex items-start gap-2">
                   <div className="min-w-0 flex-1">
@@ -1213,6 +1437,106 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 </div>
               </button>
             ) : null}
+
+            {mode === "stt" ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (sttBusy) return;
+                  void refreshAsr();
+                  setAsrManagerOpen(true);
+                }}
+                disabled={sttBusy}
+                className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:pointer-events-none disabled:opacity-50"
+                title={
+                  sttBusy
+                    ? "Wait for transcription to finish"
+                    : "Change model"
+                }
+              >
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-semibold tracking-tight text-[var(--color-fg)]">
+                      {asrInfo?.display_name ?? "No STT model"}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--color-faint)]">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1",
+                          asrInfo?.loaded
+                            ? "text-[var(--color-success)]"
+                            : asrInfo?.downloaded
+                              ? "text-[var(--color-muted)]"
+                              : "text-[var(--color-faint)]",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            asrSwitchingTo
+                              ? "animate-pulse bg-[var(--color-accent)]"
+                              : asrInfo?.loaded
+                                ? "bg-[var(--color-success)]"
+                                : asrInfo?.downloaded
+                                  ? "bg-[var(--color-faint)]"
+                                  : "bg-[var(--color-faint)]/50",
+                          )}
+                        />
+                        {asrSwitchingTo
+                          ? "Switching…"
+                          : asrInfo?.loaded
+                            ? "Loaded"
+                            : asrInfo?.downloaded
+                              ? "Ready"
+                              : asrInfo
+                                ? "Download"
+                                : "None"}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span>
+                        {device?.toLowerCase().includes("cuda")
+                          ? "GPU"
+                          : device?.toLowerCase().includes("cpu")
+                            ? "CPU"
+                            : device?.toLowerCase().includes("mps")
+                              ? "Apple GPU"
+                              : "Local"}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span>16 kHz</span>
+                    </div>
+                    {asrInfo?.description ? (
+                      <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-[var(--color-faint)]">
+                        {asrInfo.description}
+                        {asrInfo.size ? ` ${asrInfo.size}` : ""}
+                      </p>
+                    ) : null}
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {asrInfo?.tier ? (
+                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                          {ASR_TIER_LABEL[asrInfo.tier] ?? asrInfo.tier}
+                        </span>
+                      ) : null}
+                      {asrInfo && asrInfo.languages.length > 0 ? (
+                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                          {asrInfo.languages.length} lang
+                          {asrInfo.languages.length === 1 ? "" : "s"}
+                        </span>
+                      ) : null}
+                      {asrInfo?.license ? (
+                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                          {asrInfo.license}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <CaretRight
+                    size={14}
+                    className="mt-0.5 shrink-0 text-[var(--color-faint)] transition-colors group-hover:text-[var(--color-fg)]"
+                  />
+                </div>
+              </button>
+            ) : null}
           </div>
         </aside>
 
@@ -1221,14 +1545,12 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             client={client}
             pendingTake={sttPendingTake}
             onConsumePendingTake={() => setSttPendingTake(null)}
-            onRequestWhisperDownload={() => {
-              setJobSheet({
-                kind: "download",
-                name: "whisper",
-                displayName: "Whisper large-v3-turbo",
-                autoStart: true,
-              });
+            onOpenAsrManager={() => {
+              void refreshAsr();
+              setAsrManagerOpen(true);
             }}
+            asrEpoch={asrEpoch}
+            onBusyChange={setSttBusy}
             onToast={(t) => pushToast(t)}
           />
         ) : (
@@ -1812,6 +2134,27 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         onCloseSheet={() => setJobSheet(null)}
         onClose={() => setManagerOpen(false)}
         onSwitch={switchEngine}
+        onOpenDownloads={openDownloads}
+      />
+
+      <AsrManager
+        open={asrManagerOpen}
+        engines={asrEngines}
+        activeName={asrActive}
+        switchingTo={asrSwitchingTo}
+        busy={sttBusy}
+        jobsApi={jobsApi}
+        onOpenSheet={setJobSheet}
+        onOpenDownloads={openDownloads}
+        onClose={() => setAsrManagerOpen(false)}
+        onSwitch={switchAsr}
+      />
+
+      <DownloadsManager
+        open={downloadsOpen}
+        jobsApi={jobsApi}
+        onClose={() => setDownloadsOpen(false)}
+        onOpenModels={openModelsForEngine}
       />
     </div>
   );

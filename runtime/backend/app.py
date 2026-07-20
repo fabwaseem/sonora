@@ -37,7 +37,7 @@ from .api.stream import router as stream_router
 from .api.synthesize import router as synthesize_router
 from .api.system import router as system_router
 from .api.voices import router as voices_router
-from .config import Settings, get_settings
+from .config import BACKEND_ROOT, Settings, get_settings
 from .core.engine_manager import EngineManager
 from .core.exceptions import BackendError
 from .core.version import get_version
@@ -47,7 +47,7 @@ from .services.model_delete import ModelDeleter
 from .services.engine_uninstall import EngineEnvUninstaller
 from .services.join_cache import JoinCache
 from .services.synth_cache import SynthCache
-from .core.asr.whisper_engine import WhisperEngine
+from .core.asr.engine_manager import AsrEngineManager
 from .core.gpu_gate import GpuGate
 from .services.asr_cache import AsrCache
 from .services.synthesize import SynthService
@@ -224,13 +224,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         gate=gpu_gate,
     )
 
-    # Speech-to-text. Constructed but NOT loaded (lazy on first transcription)
-    # and deliberately absent from EngineManager: Whisper is audio->text, so it
-    # must never appear in the TTS engine selector.
+    # Speech-to-text. Multi-model registry (AsrEngineManager); weights load
+    # lazily on first transcription. Deliberately absent from TTS EngineManager.
+    asr_manager = AsrEngineManager(
+        device_request=settings.device,
+        state_dir=BACKEND_ROOT,
+        default_name=settings.asr_default_engine,
+    )
     asr_service = AsrService(
-        engine=WhisperEngine(
-            model_id=settings.asr_model_id, device_request=settings.device
-        ),
+        manager=asr_manager,
         gate=gpu_gate,
         cache=AsrCache(settings.cache_dir / "asr", enabled=settings.cache_enabled),
         max_upload_mb=settings.asr_max_upload_mb,
@@ -253,6 +255,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.synth_service = synth_service
     app.state.gpu_gate = gpu_gate
     app.state.asr_service = asr_service
+    app.state.asr_manager = asr_manager
     app.state.engine_installers = {
         "chatterbox": ChatterboxInstaller(),
         "omnivoice": EngineEnvInstaller("install-omnivoice"),
@@ -262,7 +265,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.model_downloader = ModelDownloader()
     # asr_service so Whisper's weights are deletable too — it's absent from
     # EngineManager, but it still must be unloaded before its files are removed.
-    app.state.model_deleter = ModelDeleter(em=engine_manager, asr_service=asr_service)
+    # Pass downloader so Delete can cancel an in-flight download and release locks.
+    app.state.model_deleter = ModelDeleter(
+        em=engine_manager,
+        asr_service=asr_service,
+        downloader=app.state.model_downloader,
+    )
     app.state.engine_uninstallers = {
         "chatterbox": EngineEnvUninstaller("chatterbox", em=engine_manager),
         "omnivoice": EngineEnvUninstaller("omnivoice", em=engine_manager),

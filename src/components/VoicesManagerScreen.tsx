@@ -670,9 +670,8 @@ function UseVoiceCompatDialog({
         <ul className="mt-4 max-h-[280px] space-y-2 overflow-auto">
           {compatible.length === 0 ? (
             <li className="rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3 text-[12px] text-[var(--color-muted)]">
-              No installed engine supports this voice yet. Open Engines to
-              install a cloning model (VibeVoice, Chatterbox, OmniVoice, or
-              VoxCPM).
+              No compatible engine yet. Open Models and download one that
+              supports this voice.
             </li>
           ) : (
             compatible.map((eng) => {
@@ -690,12 +689,10 @@ function UseVoiceCompatDialog({
                     </div>
                     <p className="mt-0.5 text-[11px] text-[var(--color-faint)]">
                       {isActive
-                        ? "Current engine"
-                        : needsDl
-                          ? "Weights needed — download first"
-                          : !eng.installed
-                            ? "Install required"
-                            : "Ready to switch"}
+                        ? "Current"
+                        : needsDl || !eng.installed
+                          ? "Not downloaded"
+                          : "Ready"}
                     </p>
                   </div>
                   <Button
@@ -706,11 +703,9 @@ function UseVoiceCompatDialog({
                   >
                     {isSwitching
                       ? "Switching…"
-                      : needsDl
+                      : needsDl || !eng.installed
                         ? "Download & use"
-                        : !eng.installed
-                          ? "Install & use"
-                          : "Switch & use"}
+                        : "Use"}
                   </Button>
                 </li>
               );
