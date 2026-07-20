@@ -6,12 +6,12 @@ use dictation::CloseToTray;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, WindowEvent,
+    Emitter, Manager, RunEvent, WindowEvent,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -61,12 +61,7 @@ pub fn run() {
                     }
                     "quit" => {
                         if let Some(state) = app.try_state::<BackendState>() {
-                            if let Ok(mut guard) = state.child.lock() {
-                                if let Some(mut child) = guard.take() {
-                                    let _ = child.kill();
-                                    let _ = child.wait();
-                                }
-                            }
+                            backend::force_stop(&state);
                         }
                         app.exit(0);
                     }
@@ -96,9 +91,7 @@ pub fn run() {
                 WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                     let hide = window
                         .try_state::<CloseToTray>()
-                        .map(|s| {
-                            s.0.load(std::sync::atomic::Ordering::Relaxed)
-                        })
+                        .map(|s| s.0.load(std::sync::atomic::Ordering::Relaxed))
                         .unwrap_or(true);
                     if hide {
                         api.prevent_close();
@@ -106,27 +99,26 @@ pub fn run() {
                         return;
                     }
                     if let Some(state) = window.try_state::<BackendState>() {
-                        if let Ok(mut guard) = state.child.lock() {
-                            if let Some(mut child) = guard.take() {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                            }
-                        }
+                        backend::force_stop(&state);
                     }
                 }
                 WindowEvent::Destroyed if window.label() == "main" => {
                     if let Some(state) = window.try_state::<BackendState>() {
-                        if let Ok(mut guard) = state.child.lock() {
-                            if let Some(mut child) = guard.take() {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                            }
-                        }
+                        backend::force_stop(&state);
                     }
                 }
                 _ => {}
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+            if let Some(state) = app_handle.try_state::<BackendState>() {
+                backend::force_stop(&state);
+            }
+        }
+        _ => {}
+    });
 }

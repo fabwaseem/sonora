@@ -6,15 +6,161 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Windows Job Object: when this handle is closed (app exit / Drop), every
+/// process assigned to the job is terminated — including orphans left behind
+/// by `tauri dev` Ctrl+C or a hard crash.
+#[cfg(windows)]
+struct KillOnCloseJob(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for KillOnCloseJob {}
+
+#[cfg(windows)]
+impl Drop for KillOnCloseJob {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BackendState {
     pub child: Mutex<Option<Child>>,
     pub port: Mutex<u16>,
+    #[cfg(windows)]
+    job: Mutex<Option<KillOnCloseJob>>,
+}
+
+/// Tear down the managed backend (and any orphaned tree on the same port).
+pub fn force_stop(state: &BackendState) {
+    let port = state.port.lock().ok().map(|p| *p).unwrap_or(8880);
+
+    #[cfg(windows)]
+    {
+        // Closing the job kills every assigned process (python + children).
+        if let Ok(mut job) = state.job.lock() {
+            job.take();
+        }
+    }
+
+    if let Ok(mut guard) = state.child.lock() {
+        if let Some(mut child) = guard.take() {
+            let pid = child.id();
+            kill_process_tree(pid);
+            let _ = child.wait();
+        }
+    }
+
+    // Catch stale servers still bound to the port (previous crashed sessions).
+    kill_listeners_on_port(port);
+}
+
+fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        configure_command(&mut cmd);
+        let _ = cmd
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+    }
+}
+
+/// Force-free `port` if a leftover backend is still listening.
+fn kill_listeners_on_port(port: u16) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("netstat");
+        configure_command(&mut cmd);
+        let out = cmd.args(["-ano"]).output();
+        let Ok(out) = out else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let needle = format!(":{port} ");
+        let mut pids = std::collections::BTreeSet::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if !line.contains(&needle) || !line.contains("LISTENING") {
+                continue;
+            }
+            if let Some(pid_str) = line.split_whitespace().last() {
+                if let Ok(pid) = pid_str.parse::<u32>() {
+                    if pid > 0 {
+                        pids.insert(pid);
+                    }
+                }
+            }
+        }
+        for pid in pids {
+            kill_process_tree(pid);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("sh")
+            .args([
+                "-c",
+                &format!("fuser -k {port}/tcp 2>/dev/null || true"),
+            ])
+            .status();
+    }
+}
+
+#[cfg(windows)]
+fn attach_kill_on_close_job(child: &Child) -> Option<KillOnCloseJob> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            std::ptr::addr_of!(info) as *const _,
+            std::mem::size_of_val(&info) as u32,
+        )
+        .is_err()
+        {
+            let _ = windows::Win32::Foundation::CloseHandle(job);
+            return None;
+        }
+        let process = HANDLE(child.as_raw_handle() as *mut _);
+        if AssignProcessToJobObject(job, process).is_err() {
+            let _ = windows::Win32::Foundation::CloseHandle(job);
+            return None;
+        }
+        Some(KillOnCloseJob(job))
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -640,6 +786,9 @@ pub async fn start_backend(app: AppHandle, state: State<'_, BackendState>) -> Re
     }
 
     let port: u16 = 8880;
+    // Previous session may have left a listener on this port.
+    kill_listeners_on_port(port);
+
     let py = venv_python(&runtime);
     let mut cmd = Command::new(&py);
     configure_command(&mut cmd);
@@ -663,14 +812,30 @@ pub async fn start_backend(app: AppHandle, state: State<'_, BackendState>) -> Re
     cmd.env("HF_HUB_DISABLE_SYMLINKS", "1");
     cmd.env("HF_HUB_DISABLE_SYMLINKS_WARNING", "1");
 
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| format!("failed to start backend ({}): {e}", py.display()))?;
 
+    #[cfg(windows)]
+    {
+        if let Some(job) = attach_kill_on_close_job(&child) {
+            *state.job.lock().map_err(|e| e.to_string())? = Some(job);
+        }
+    }
+
+    let mut child = child;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         if std::time::Instant::now() > deadline {
-            let _ = child.kill();
+            let pid = child.id();
+            kill_process_tree(pid);
+            let _ = child.wait();
+            #[cfg(windows)]
+            {
+                if let Ok(mut job) = state.job.lock() {
+                    job.take();
+                }
+            }
             return Err("Backend did not become ready in time".into());
         }
         if let Ok(mut stream) = std::net::TcpStream::connect_timeout(
@@ -702,11 +867,7 @@ pub async fn start_backend(app: AppHandle, state: State<'_, BackendState>) -> Re
 
 #[tauri::command]
 pub fn stop_backend(state: State<'_, BackendState>) -> Result<(), String> {
-    let mut guard = state.child.lock().map_err(|e| e.to_string())?;
-    if let Some(mut child) = guard.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    force_stop(&state);
     Ok(())
 }
 
