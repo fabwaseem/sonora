@@ -23,8 +23,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from ..worker_launch import worker_argv, worker_present
 from . import Engine, EngineResult, EngineSynthRequest
-
 from .language_catalog import (
     CHATTERBOX_LANGUAGE_IDS,
     LANGUAGE_LABELS,
@@ -125,14 +125,18 @@ class ChatterboxEngine(Engine):
             models_dir = _BACKEND_ROOT / "models"
             env["HF_HOME"] = str(models_dir)
             env["HUGGINGFACE_HUB_CACHE"] = str(models_dir / "hub")
-            log.info("Spawning Chatterbox worker: %s %s", self._worker_python, self._worker_script)
+            if not worker_present(self._worker_script):
+                raise RuntimeError(f"Chatterbox worker missing at {self._worker_script}")
+            argv, cwd = worker_argv(self._worker_python, self._worker_script)
+            log.info("Spawning Chatterbox worker: %s", argv)
             self._proc = subprocess.Popen(
-                [str(self._worker_python), str(self._worker_script)],
+                argv,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
                 env=env,
+                cwd=str(cwd) if cwd else None,
             )
             self._start_stderr_drain()
             resp = self._exchange({"op": "load", "device": self._device_request})

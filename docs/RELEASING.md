@@ -12,6 +12,20 @@ sonora  (private)  →  pnpm release  (signed build + latest.json)
 
 App updates are handled by **Tauri updater** only (no Python/backend self-update).
 
+## Backend protection
+
+Release installers must not ship readable `runtime/backend/**/*.py`. The
+build runs `scripts/protect_backend.py` (Nuitka) via
+`beforeBuildCommand`. Details: [BACKEND_PROTECTION.md](BACKEND_PROTECTION.md).
+
+Requires Visual Studio Build Tools on the machine that runs `pnpm release`.
+For a local unsigned smoke build only:
+
+```bash
+$env:SONORA_SKIP_PROTECT=1
+pnpm desktop:build
+```
+
 ## Auto-update
 
 | Piece | Value |

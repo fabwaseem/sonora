@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "node scripts/prepare-release-runtime.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -39,22 +39,8 @@
     "copyright": "Copyright © fabwaseem",
     "category": "Productivity",
     "resources": {
-      "../scripts/": "scripts/",
-      "../runtime/VERSION": "runtime/VERSION",
-      "../runtime/studio.py": "runtime/studio.py",
-      "../runtime/README.md": "runtime/README.md",
-      "../runtime/tools/envdetect.py": "runtime/tools/envdetect.py",
-      "../runtime/tools/__init__.py": "runtime/tools/__init__.py",
-      "../runtime/backend/api/": "runtime/backend/api/",
-      "../runtime/backend/core/": "runtime/backend/core/",
-      "../runtime/backend/services/": "runtime/backend/services/",
-      "../runtime/backend/scripts/": "runtime/backend/scripts/",
-      "../runtime/backend/voices/": "runtime/backend/voices/",
-      "../runtime/backend/voice_samples/": "runtime/backend/voice_samples/",
-      "../runtime/backend/voice_avatars/": "runtime/backend/voice_avatars/",
-      "../runtime/backend/*.py": "runtime/backend/",
-      "../runtime/backend/*.txt": "runtime/backend/",
-      "../runtime/backend/*.toml": "runtime/backend/"
+      "../scripts/desktop_setup.py": "scripts/desktop_setup.py",
+      "../runtime-protected/": "runtime/"
     },
     "icon": [
       "icons/32x32.png",

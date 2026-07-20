@@ -50,7 +50,17 @@ Writes Tauri icons under `src-tauri/icons/` plus `public/logo.svg` and `public/f
 pnpm desktop:build
 ```
 
+Release builds **compile** the Python backend with Nuitka (native `.pyd`
+modules) so readable sources are not shipped. Requires Visual Studio Build
+Tools. See [docs/BACKEND_PROTECTION.md](docs/BACKEND_PROTECTION.md).
+
 NSIS output lands under `src-tauri/target/release/bundle/nsis/`.
+
+```bash
+# Local smoke build without Nuitka (ships readable .py — do not publish)
+$env:SONORA_SKIP_PROTECT=1
+pnpm desktop:build
+```
 
 ## Production releases / auto-update
 
@@ -60,7 +70,10 @@ pnpm release -- --bump patch --notes "What changed"
 
 See [docs/RELEASING.md](docs/RELEASING.md). Installers publish to public [`fabwaseem/sonora-releases`](https://github.com/fabwaseem/sonora-releases).
 
-The installer embeds the Python backend sources + built-in voices. On first launch the runtime is staged into AppData (venv / models stay local and are preserved across app updates).
+The installer embeds a **Nuitka-protected** Python backend + built-in voices
+(see [BACKEND_PROTECTION.md](BACKEND_PROTECTION.md)). On first launch the
+runtime is staged into AppData (venv / models stay local and are preserved
+across app updates).
 
 ## Layout
 

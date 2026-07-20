@@ -37,6 +37,8 @@ pub fn run() {
             dictation::dictation_set_close_to_tray,
         ])
         .setup(|app| {
+            backend::cleanup_legacy_install_files(app.handle());
+
             let show_i = MenuItem::with_id(app, "show", "Open Sonora", true, None::<&str>)?;
             let dictate_i =
                 MenuItem::with_id(app, "dictate", "Start / stop dictation", true, None::<&str>)?;

@@ -200,6 +200,46 @@ fn read_version(dir: &Path) -> Option<String> {
 }
 
 #[cfg(not(debug_assertions))]
+fn bundled_is_protected(bundled: &Path) -> bool {
+    bundled.join(".sonora-protected").is_file()
+}
+
+/// True when AppData still has readable backend sources (pre-protect installs).
+/// Used so a protected update restages even if `.bundled-version` already matches
+/// after a merge-only copy that left orphan `.py` files behind.
+#[cfg(not(debug_assertions))]
+fn staged_has_legacy_sources(dest: &Path) -> bool {
+    if dest.join("studio.py").is_file() {
+        return true;
+    }
+    if dest.join("tools").join("envdetect.py").is_file() {
+        return true;
+    }
+    fn walk(dir: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if should_preserve_on_restage(&name_str) {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                if walk(&path) {
+                    return true;
+                }
+            } else if name_str.ends_with(".py") && name_str != "__init__.py" {
+                return true;
+            }
+        }
+        false
+    }
+    walk(&dest.join("backend"))
+}
+
+#[cfg(not(debug_assertions))]
 fn needs_runtime_stage(bundled: &Path, dest: &Path) -> bool {
     if !dest.join("backend").is_dir() {
         return true;
@@ -210,19 +250,16 @@ fn needs_runtime_stage(bundled: &Path, dest: &Path) -> bool {
         .ok()
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    staged != bundled_ver
+    if staged != bundled_ver {
+        return true;
+    }
+    // Protected bundle + leftover readable sources from a legacy install.
+    bundled_is_protected(bundled) && staged_has_legacy_sources(dest)
 }
 
+/// User/local state under AppData that must survive app updates.
 #[cfg(not(debug_assertions))]
-fn stage_runtime(bundled: &Path, dest: &Path) -> std::io::Result<()> {
-    copy_dir_selective(bundled, dest)?;
-    let ver = read_version(bundled).unwrap_or_else(|| "unknown".into());
-    std::fs::write(dest.join(".bundled-version"), format!("{ver}\n"))?;
-    Ok(())
-}
-
-#[cfg(not(debug_assertions))]
-fn should_skip_stage_name(name: &str) -> bool {
+fn should_preserve_on_restage(name: &str) -> bool {
     matches!(
         name,
         "venv"
@@ -234,13 +271,112 @@ fn should_skip_stage_name(name: &str) -> bool {
             | "cache"
             | "uploads"
             | ".uv-cache"
-            | "__pycache__"
             | "python"
             | ".desktop-ready"
             | ".desktop-env-ready"
             | ".last_engine"
             | ".bundled-version"
     ) || name.starts_with("venv-")
+}
+
+/// Remove previously staged app code so updates cannot leave orphan `.py`
+/// sources beside new `.pyd` modules. Preserves venvs, models, cache, uploads.
+#[cfg(not(debug_assertions))]
+fn purge_replaceable_runtime(dest: &Path) -> std::io::Result<()> {
+    if !dest.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dest)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let path = entry.path();
+        if name_str == "backend" && path.is_dir() {
+            purge_replaceable_dir(&path)?;
+            continue;
+        }
+        if should_preserve_on_restage(&name_str) {
+            continue;
+        }
+        remove_path_all(&path)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(debug_assertions))]
+fn purge_replaceable_dir(dir: &Path) -> std::io::Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if should_preserve_on_restage(&name_str) {
+            continue;
+        }
+        remove_path_all(&entry.path())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(debug_assertions))]
+fn remove_path_all(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else if path.exists() {
+        std::fs::remove_file(path)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn stage_runtime(bundled: &Path, dest: &Path) -> std::io::Result<()> {
+    // Wipe old app code first (keeps venv/models). A plain merge copy would leave
+    // legacy `.py` files next to protected `.pyd` modules after an update.
+    purge_replaceable_runtime(dest)?;
+    copy_dir_selective(bundled, dest)?;
+    let ver = read_version(bundled).unwrap_or_else(|| "unknown".into());
+    std::fs::write(dest.join(".bundled-version"), format!("{ver}\n"))?;
+    hide_path(dest);
+    Ok(())
+}
+
+/// Mark the staged runtime as hidden so casual browsing of AppData is less
+/// likely to surface proprietary backend binaries. This is *not* security —
+/// anyone who enables "show hidden files" will still see it.
+#[cfg(all(windows, not(debug_assertions)))]
+fn hide_path(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM,
+        FILE_FLAGS_AND_ATTRIBUTES,
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let current = GetFileAttributesW(PCWSTR(wide.as_ptr()));
+        if current == u32::MAX {
+            return;
+        }
+        let _ = SetFileAttributesW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(
+                current | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0,
+            ),
+        );
+    }
+}
+
+#[cfg(all(not(windows), not(debug_assertions)))]
+fn hide_path(_path: &Path) {}
+
+#[cfg(not(debug_assertions))]
+fn should_skip_stage_name(name: &str) -> bool {
+    // Do not overwrite local state when copying from the bundled runtime.
+    should_preserve_on_restage(name) || name == "__pycache__"
 }
 
 #[cfg(not(debug_assertions))]
@@ -396,6 +532,51 @@ pub fn setup_script_path(app: &AppHandle) -> Result<PathBuf, String> {
         Err(format!("setup script not found at {}", p.display()))
     }
 }
+
+/// Only `desktop_setup.py` is needed at runtime (first-run installer).
+/// Older releases bundled the whole repo `scripts/` folder (release.mjs,
+/// generate-icons.mjs, protect helpers, …). NSIS updates do not delete
+/// removed resources, so purge leftovers on every launch.
+#[cfg(not(debug_assertions))]
+pub fn cleanup_legacy_install_files(app: &AppHandle) {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(resource) = app.path().resource_dir() {
+        roots.push(resource);
+    }
+    if let Ok(data) = app.path().app_data_dir() {
+        roots.push(data);
+    }
+    for root in roots {
+        cleanup_scripts_dir(&root.join("scripts"));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn cleanup_scripts_dir(scripts: &Path) {
+    if !scripts.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(scripts) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        // Keep the only runtime script.
+        if name_str == "desktop_setup.py" {
+            continue;
+        }
+        let path = entry.path();
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+}
+
+#[cfg(debug_assertions)]
+pub fn cleanup_legacy_install_files(_app: &AppHandle) {}
 
 /// Probe outbound connectivity (DNS + TCP 443). Setup downloads need the network.
 pub fn probe_online() -> bool {
@@ -792,9 +973,12 @@ pub async fn start_backend(app: AppHandle, state: State<'_, BackendState>) -> Re
     let py = venv_python(&runtime);
     let mut cmd = Command::new(&py);
     configure_command(&mut cmd);
+    // Use -c + import instead of -m: Nuitka-compiled extension modules cannot
+    // be executed via runpy / python -m after sources are stripped from the
+    // release bundle. Plain .py still imports fine in development.
     cmd.current_dir(&runtime)
-        .arg("-m")
-        .arg("backend.cli")
+        .arg("-c")
+        .arg("from backend.cli import main; main()")
         .arg("--engine")
         .arg("kokoro")
         .arg("--device")
@@ -899,8 +1083,8 @@ pub async fn download_model(app: AppHandle, engine: String) -> Result<(), String
         let _ = std::fs::create_dir_all(&models);
         let mut child = cmd
             .current_dir(&runtime)
-            .arg("-m")
-            .arg("backend.scripts.download_models")
+            .arg("-c")
+            .arg("from backend.scripts.download_models import main; main()")
             .arg("--models")
             .arg(&engine_name)
             .env("HF_HOME", &models)
