@@ -15,6 +15,8 @@ import {
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ModalShell } from "@/components/ui/modal-shell";
+import { Select } from "@/components/ui/select";
 import { VoiceAvatar } from "@/components/VoiceAvatar";
 import {
   blobToMonoWav,
@@ -614,24 +616,24 @@ function UseVoiceCompatDialog({
   onClose: () => void;
   onSwitch: (engineName: string) => void;
 }) {
-  if (!voice) return null;
-
-  const compatible = enginesForVoice(voice, engines);
+  const open = Boolean(voice);
+  const retained = useRef(voice);
+  if (voice) retained.current = voice;
+  const v = voice ?? retained.current;
+  const compatible = v ? enginesForVoice(v, engines) : [];
   const busy = Boolean(switchingTo);
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-end justify-center p-4 sm:items-center">
-      <button
-        type="button"
-        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
-        aria-label="Dismiss"
-        onClick={onClose}
-        disabled={busy}
-      />
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      zClass="z-[90]"
+      align="end"
+      backdropDisabled={busy}
+      labelledBy="use-voice-title"
+    >
+      {v ? (
       <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="use-voice-title"
         className="relative w-full max-w-[440px] rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
       >
         <button
@@ -645,13 +647,13 @@ function UseVoiceCompatDialog({
         </button>
 
         <div className="flex gap-3 pr-6">
-          <VoiceAvatar voice={voice} apiBase={apiBase} size={56} className="mt-0.5" />
+          <VoiceAvatar voice={v} apiBase={apiBase} size={56} className="mt-0.5" />
           <div className="min-w-0">
             <h2
               id="use-voice-title"
               className="text-[16px] font-semibold tracking-tight text-[var(--color-fg)]"
             >
-              Switch engine to use {voice.name}
+              Switch engine to use {v.name}
             </h2>
             <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--color-muted)]">
               {activeLabel ? (
@@ -719,7 +721,8 @@ function UseVoiceCompatDialog({
           </Button>
         </div>
       </div>
-    </div>
+      ) : null}
+    </ModalShell>
   );
 }
 
@@ -774,8 +777,6 @@ function AddVoiceSheet({
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, [open]);
-
-  if (!open) return null;
 
   const handleClose = () => {
     if (busy || recording) return;
@@ -885,18 +886,15 @@ function AddVoiceSheet({
   };
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-end justify-center p-4 sm:items-center">
-      <button
-        type="button"
-        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
-        aria-label="Dismiss"
-        onClick={handleClose}
-        disabled={busy || recording}
-      />
+    <ModalShell
+      open={open}
+      onClose={handleClose}
+      zClass="z-[90]"
+      align="end"
+      backdropDisabled={busy || recording}
+      labelledBy="add-voice-title"
+    >
       <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-voice-title"
         className="relative w-full max-w-[440px] rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
       >
         <button
@@ -1043,16 +1041,18 @@ function AddVoiceSheet({
               <span className="mb-1 block text-[11px] text-[var(--color-faint)]">
                 Gender
               </span>
-              <select
+              <Select
                 value={gender}
-                onChange={(e) => setGender(e.target.value)}
-                className="h-10 w-full appearance-none rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] text-[var(--color-fg)] outline-none"
-              >
-                <option value="">—</option>
-                <option value="woman">Woman</option>
-                <option value="man">Man</option>
-                <option value="nonbinary">Non-binary</option>
-              </select>
+                onChange={setGender}
+                shape="square"
+                size="md"
+                options={[
+                  { value: "", label: "—" },
+                  { value: "woman", label: "Woman" },
+                  { value: "man", label: "Man" },
+                  { value: "nonbinary", label: "Non-binary" },
+                ]}
+              />
             </label>
             <label className="block">
               <span className="mb-1 block text-[11px] text-[var(--color-faint)]">
@@ -1094,7 +1094,7 @@ function AddVoiceSheet({
           </Button>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }
 
@@ -1141,9 +1141,13 @@ function EditVoiceSheet({
     setBusy(false);
   }, [voice]);
 
-  if (!voice) return null;
+  const open = Boolean(voice);
+  const retained = useRef(voice);
+  if (voice) retained.current = voice;
+  const v = voice ?? retained.current;
 
   const submit = async () => {
+    if (!v) return;
     const trimmed = name.trim();
     if (!trimmed) {
       setError("Display name is required.");
@@ -1152,15 +1156,15 @@ function EditVoiceSheet({
     setBusy(true);
     setError(null);
     try {
-      await client.updateVoiceMeta(voice.id, {
+      await client.updateVoiceMeta(v.id, {
         name: trimmed,
         gender: gender || "",
         language: language.trim(),
       });
       if (avatarFile) {
-        await client.uploadVoiceAvatar(voice.id, avatarFile, avatarFile.name);
-      } else if (clearAvatar && voice.has_avatar) {
-        await client.clearVoiceAvatar(voice.id);
+        await client.uploadVoiceAvatar(v.id, avatarFile, avatarFile.name);
+      } else if (clearAvatar && v.has_avatar) {
+        await client.clearVoiceAvatar(v.id);
       }
       await onSaved();
     } catch (e) {
@@ -1173,23 +1177,19 @@ function EditVoiceSheet({
   };
 
   const showExisting =
-    Boolean(voice.has_avatar) && !clearAvatar && !avatarFile;
+    Boolean(v?.has_avatar) && !clearAvatar && !avatarFile;
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-end justify-center p-4 sm:items-center">
-      <button
-        type="button"
-        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
-        aria-label="Dismiss"
-        onClick={() => {
-          if (!busy) onClose();
-        }}
-        disabled={busy}
-      />
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      zClass="z-[90]"
+      align="end"
+      backdropDisabled={busy}
+      labelledBy="edit-voice-title"
+    >
+      {v ? (
       <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="edit-voice-title"
         className="relative w-full max-w-[440px] rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
       >
         <button
@@ -1224,11 +1224,11 @@ function EditVoiceSheet({
             disabled={busy}
             existingPreview={
               showExisting ? (
-                <VoiceAvatar voice={voice} apiBase={apiBase} size={64} />
+                <VoiceAvatar voice={v} apiBase={apiBase} size={64} />
               ) : null
             }
             onClearExisting={
-              voice.has_avatar
+              v.has_avatar
                 ? () => {
                     setAvatarFile(null);
                     setClearAvatar(true);
@@ -1264,16 +1264,18 @@ function EditVoiceSheet({
               <span className="mb-1 block text-[11px] text-[var(--color-faint)]">
                 Gender
               </span>
-              <select
+              <Select
                 value={gender}
-                onChange={(e) => setGender(e.target.value)}
-                className="h-10 w-full appearance-none rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] text-[var(--color-fg)] outline-none"
-              >
-                <option value="">—</option>
-                <option value="woman">Woman</option>
-                <option value="man">Man</option>
-                <option value="nonbinary">Non-binary</option>
-              </select>
+                onChange={setGender}
+                shape="square"
+                size="md"
+                options={[
+                  { value: "", label: "—" },
+                  { value: "woman", label: "Woman" },
+                  { value: "man", label: "Man" },
+                  { value: "nonbinary", label: "Non-binary" },
+                ]}
+              />
             </label>
             <label className="block">
               <span className="mb-1 block text-[11px] text-[var(--color-faint)]">
@@ -1304,7 +1306,8 @@ function EditVoiceSheet({
           </Button>
         </div>
       </div>
-    </div>
+      ) : null}
+    </ModalShell>
   );
 }
 

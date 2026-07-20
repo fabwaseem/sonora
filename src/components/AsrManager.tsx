@@ -9,6 +9,7 @@ import {
 } from "@phosphor-icons/react";
 import { type EngineJobKind } from "@/components/EngineJobDialog";
 import { Button } from "@/components/ui/button";
+import { ModalShell } from "@/components/ui/modal-shell";
 import type { EngineJobsApi } from "@/hooks/useEngineJobs";
 import {
   ASR_DOWNLOADABLE,
@@ -50,8 +51,6 @@ export function AsrManager({
   onClose,
   onSwitch,
 }: AsrManagerProps) {
-  if (!open) return null;
-
   const runPrimary = async (engine: AsrEngineInfo) => {
     const action = asrPrimaryAction(engine);
     const existing = jobsApi.jobForEngine(engine.name);
@@ -69,16 +68,12 @@ export function AsrManager({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="asr-manager-title"
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      backdropDisabled={Boolean(switchingTo)}
+      labelledBy="asr-manager-title"
     >
-      <div
-        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
-        onClick={() => !switchingTo && onClose()}
-      />
       <div className="panel relative flex max-h-[min(820px,92vh)] w-full max-w-3xl flex-col overflow-hidden p-0">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-5 py-4">
           <div>
@@ -129,7 +124,7 @@ export function AsrManager({
               <div
                 key={engine.name}
                 className={cn(
-                  "inset flex flex-col gap-2 p-3 sm:flex-row sm:items-stretch sm:justify-between",
+                  "inset flex flex-row items-stretch justify-between gap-2 p-3",
                   isActive && "border-[var(--color-accent)]/40",
                 )}
               >
@@ -176,7 +171,7 @@ export function AsrManager({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 flex-col gap-1.5 sm:items-end">
+                <div className="flex shrink-0 flex-col items-end gap-1.5">
                   <Button
                     size="sm"
                     title={
@@ -255,6 +250,6 @@ export function AsrManager({
           </p>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

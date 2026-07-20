@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from . import Engine, EngineResult, EngineSynthRequest
+from .language_catalog import QWEN_LANGUAGE_IDS, lang_entries, qwen_wire_language
 
 log = logging.getLogger(__name__)
 
@@ -50,11 +51,8 @@ _QWEN_VOICES: tuple[_QwenVoiceSpec, ...] = (
     _QwenVoiceSpec("Sohee",    "Sohee — warm Korean female",     "woman", "ko"),
 )
 
-# CustomVoice languages (the `language` arg). "Auto" first = default.
-_QWEN_LANGUAGES: tuple[str, ...] = (
-    "Auto", "Chinese", "English", "Japanese", "Korean", "German",
-    "French", "Russian", "Portuguese", "Spanish", "Italian",
-)
+# CustomVoice languages — ISO codes in the API; mapped to English names for the worker.
+_QWEN_LANGUAGES: tuple[str, ...] = QWEN_LANGUAGE_IDS
 
 
 def _default_worker_python() -> Path:
@@ -203,10 +201,7 @@ class QwenEngine(Engine):
         ]
 
     def languages(self) -> list[dict[str, str]]:
-        return [
-            {"code": c, "label": ("Auto-detect" if c == "Auto" else c)}
-            for c in _QWEN_LANGUAGES
-        ]
+        return lang_entries(QWEN_LANGUAGE_IDS)
 
     # -- synthesis
     def _build_synth_msg(self, req: EngineSynthRequest, out_wav: str) -> dict:
@@ -221,7 +216,7 @@ class QwenEngine(Engine):
             "text": text,
             "out_wav": out_wav,
             "speaker": speaker,
-            "language": req.language_id or "Auto",
+            "language": qwen_wire_language(req.language_id),
         }
         instruct = (req.instruct or "").strip()
         if instruct:

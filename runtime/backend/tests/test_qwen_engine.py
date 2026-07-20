@@ -40,17 +40,18 @@ def test_nine_builtin_voices():
     assert "young female" in vivian.name.lower()
 
 
-def test_languages_include_auto_first():
+def test_languages_are_iso_codes():
     langs = _eng().languages()
     codes = [l["code"] for l in langs]
-    assert codes[0] == "Auto"
-    assert "Chinese" in codes and "English" in codes
-    assert len(codes) == 11  # Auto + 10
+    assert codes[0] == "zh"
+    assert "en" in codes and "ja" in codes
+    assert "Auto" not in codes and "Chinese" not in codes
+    assert len(codes) == 10
 
 
 def test_build_msg_basic():
     msg = _eng()._build_synth_msg(
-        EngineSynthRequest(text="hi", voice_id="Vivian", language_id="English"), "/tmp/o.wav"
+        EngineSynthRequest(text="hi", voice_id="Vivian", language_id="en"), "/tmp/o.wav"
     )
     assert msg["speaker"] == "Vivian"
     assert msg["language"] == "English"

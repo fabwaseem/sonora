@@ -18,6 +18,7 @@ import {
   Waveform,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import {
   blobToMonoWav,
   downloadBlob,
@@ -654,19 +655,20 @@ export function SttScreen({
                   <span className="mb-1 block text-[11px] text-[var(--color-faint)]">
                     Language
                   </span>
-                  <select
+                  <Select
                     value={language}
                     disabled={locked}
-                    onChange={(e) => setLanguage(e.target.value)}
-                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <option value="">Auto-detect</option>
-                    {(asr?.languages ?? []).map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label || l.name || l.code}
-                      </option>
-                    ))}
-                  </select>
+                    shape="pill"
+                    size="md"
+                    onChange={setLanguage}
+                    options={[
+                      { value: "", label: "Auto-detect" },
+                      ...(asr?.languages ?? []).map((l) => ({
+                        value: l.code,
+                        label: l.label || l.name || l.code,
+                      })),
+                    ]}
+                  />
                 </label>
                 <label className="flex items-center gap-2 pt-5 text-[12px] text-[var(--color-muted)]">
                   <input

@@ -4,7 +4,7 @@ Windows desktop app by [@fabwaseem](https://github.com/fabwaseem) — **Tauri 2*
 
 ## What it does
 
-- Native chrome + studio UI (TTS, player, custom voices, engines)
+- Native chrome + studio UI (TTS, player, speech-to-text, custom voices, engines)
 - **First-run setup** streams live progress while it:
   1. Installs **uv** via winget (no global Python needed)
   2. Uses uv to install a managed **CPython 3.12** into the app folder
@@ -71,6 +71,63 @@ sonora/
   scripts/             # desktop_setup.py, icons, release
   runtime/             # Vendored backend + tools
 ```
+
+## Roadmap / TODOs
+
+Planned studio features (not shown in the sidebar until they ship). Check items off as they land.
+
+### Speech → text & understanding
+
+- [ ] **Speaker diarization** — who spoke when (multi-speaker transcripts)
+- [ ] **Word-level timestamps** — tighter alignment for captions / editing
+- [ ] **Translate transcript** — STT → another language (offline or optional API)
+- [ ] **Live / streaming STT** — continuous mic transcription with partial results
+- [ ] **Batch folder STT** — drop a folder of audio/video, queue jobs
+- [ ] **Noise / VAD pre-process** — trim silence, optional denoise before Whisper
+- [ ] **Punctuation & formatting polish** — smarter paragraph breaks, numbers, names
+
+### Text → speech
+
+- [ ] **SSML / emphasis controls** — pauses, rate, pitch per span
+- [ ] **Multi-speaker scripts** — assign voices per line / character
+- [ ] **Long-form chaptering** — split novels / scripts into takes automatically
+- [ ] **Pronunciation dictionary** — custom IPA / respell for names & brands
+- [ ] **Prosody presets** — news, narration, ad, soft read
+- [ ] **More TTS engines** — additional offline models + easier engine onboarding
+- [ ] **Voice design** — generate / morph voices without a reference clip (where models allow)
+
+### Voice & audio tools
+
+- [ ] **Voice changer** — real-time or file-based conversion
+- [ ] **Dubbing studio** — align translation + TTS to video timeline, export mix
+- [ ] **Text to SFX** — generate sound effects from prompts
+- [ ] **Voice cloning quality kit** — guided recording, SNR check, sample tips
+- [ ] **Audio cleanup** — denoise, normalize, EQ presets for takes
+- [ ] **Stem / music ducking** — mix speech over bed tracks with auto-duck
+
+### Editing, captions & export
+
+- [ ] **Caption editor** — edit SRT/VTT segments in-app, re-time drag
+- [ ] **Burn-in / soft subtitles** — export video with captions
+- [ ] **Script ↔ audio sync view** — highlight text while playing
+- [ ] **Project / library** — named projects, tags, search across takes
+- [ ] **Batch export** — WAV/MP3/FLAC, loudness targets (e.g. −16 LUFS)
+- [ ] **Clipboard & share actions** — copy audio file, open containing folder
+
+### Player & workflow
+
+- [ ] **A/B compare takes** — flip between generations for the same line
+- [ ] **Markers & regions** — bookmark bad takes, loop fix regions
+- [ ] **Playlist / episode assembler** — stitch takes into a single export
+- [ ] **Hotkeys** — generate, play/pause, next take, push to STT
+
+### App platform
+
+- [ ] **Settings → General** — paths, GPU/CPU preference, cache clear
+- [ ] **Model hub UX** — filters by size/lang/license, disk usage dashboard
+- [ ] **macOS / Linux builds** — parity with Windows installer story
+- [ ] **Plugin / engine SDK** — document how to add a new TTS/ASR worker
+- [ ] **Accessibility** — screen reader labels, high-contrast, keyboard-first studio
 
 ## Credit
 

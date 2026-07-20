@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from . import Engine, EngineResult, EngineSynthRequest
+from .language_catalog import VOXCPM_LANGUAGE_IDS, lang_entries
 
 log = logging.getLogger(__name__)
 
@@ -54,8 +55,8 @@ class VoxCPMEngine(Engine):
     model_url = "https://huggingface.co/openbmb/VoxCPM2"
     description = (
         "OpenBMB's 2B tokenizer-free multilingual TTS (30 languages, 48 kHz). "
-        "Voice design, cloning, controllable + transcript-guided cloning. Runs "
-        "in its own isolated environment. ~5 GB weights download on first use."
+        "Voice design, cloning, and controllable style. Language is inferred "
+        "from text — the speech-language list shows coverage. Isolated env."
     )
 
     def __init__(
@@ -136,9 +137,18 @@ class VoxCPMEngine(Engine):
         return self._worker_python.parent.parent / ".voxcpm-ready"
 
     def downloaded(self) -> bool:
+        from backend.scripts.download_models import catalog_filters_for_repo
         from ..model_cache import model_downloaded
 
-        return model_downloaded(self._model_id)
+        allow, ignore = catalog_filters_for_repo(self._model_id)
+        return model_downloaded(
+            self._model_id,
+            allow_patterns=allow,
+            ignore_patterns=ignore,
+        )
+
+    def languages(self) -> list[dict[str, str]]:
+        return lang_entries(VOXCPM_LANGUAGE_IDS)
 
     def engine_info(self) -> dict[str, Any]:
         # Report the device the worker actually resolved to once loaded; before

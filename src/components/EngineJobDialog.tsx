@@ -9,6 +9,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { ModalShell } from "@/components/ui/modal-shell";
 import { MODEL_SIZE_LABEL } from "@/lib/backend";
 import type { EngineJob } from "@/hooks/useEngineJobs";
 import { cn } from "@/lib/utils";
@@ -78,8 +79,14 @@ export function EngineJobDialog({
   );
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(true);
   const logRef = useRef<HTMLDivElement>(null);
   const size = MODEL_SIZE_LABEL[engineName] ?? "";
+
+  const hide = () => {
+    setSheetOpen(false);
+    window.setTimeout(() => onHide(), 200);
+  };
 
   useEffect(() => {
     if (job?.phase === "running") setConfirming(false);
@@ -130,15 +137,7 @@ export function EngineJobDialog({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div
-        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
-        onClick={onHide}
-      />
+    <ModalShell open={sheetOpen} onClose={hide} zClass="z-[60]">
       <div className="panel relative flex max-h-[min(720px,90vh)] w-full max-w-lg flex-col overflow-hidden p-0">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-5 py-4">
           <div>
@@ -153,7 +152,7 @@ export function EngineJobDialog({
             variant="ghost"
             size="icon-sm"
             icon={X}
-            onClick={onHide}
+            onClick={hide}
             title="Close"
           />
         </div>
@@ -253,7 +252,7 @@ export function EngineJobDialog({
         <div className="flex items-center justify-end gap-2 border-t border-[var(--color-border)] px-5 py-3">
           {confirming && !job ? (
             <>
-              <Button variant="secondary" onClick={onHide}>
+              <Button variant="secondary" onClick={hide}>
                 Cancel
               </Button>
               <Button
@@ -267,7 +266,7 @@ export function EngineJobDialog({
               </Button>
             </>
           ) : queued ? (
-            <Button variant="default" onClick={onHide}>
+            <Button variant="default" onClick={hide}>
               Close
             </Button>
           ) : (
@@ -305,7 +304,7 @@ export function EngineJobDialog({
                   <Button
                     variant="default"
                     icon={ArrowSquareOut}
-                    onClick={onHide}
+                    onClick={hide}
                   >
                     Close
                   </Button>
@@ -315,7 +314,7 @@ export function EngineJobDialog({
           )}
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }
 

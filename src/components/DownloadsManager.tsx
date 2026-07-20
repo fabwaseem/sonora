@@ -11,6 +11,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { ModalShell } from "@/components/ui/modal-shell";
 import {
   isAsrJobEngine,
   type EngineJob,
@@ -100,8 +101,6 @@ export function DownloadsManager({
   onClose,
   onOpenModels,
 }: DownloadsManagerProps) {
-  if (!open) return null;
-
   const active = jobsApi.activeDownload;
   const queued = jobsApi.queuedJobs;
   const recent = [...jobsApi.recentDone, ...jobsApi.recentError]
@@ -112,16 +111,12 @@ export function DownloadsManager({
   const empty = !active && queued.length === 0 && recent.length === 0;
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="downloads-title"
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      zClass="z-[60]"
+      labelledBy="downloads-title"
     >
-      <div
-        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
-        onClick={onClose}
-      />
       <div className="panel relative flex max-h-[min(760px,92vh)] w-full max-w-2xl flex-col overflow-hidden p-0">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-6 py-5">
           <div>
@@ -282,6 +277,6 @@ export function DownloadsManager({
           ) : null}
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

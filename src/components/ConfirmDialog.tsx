@@ -1,5 +1,6 @@
 import { WarningCircle, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { ModalShell } from "@/components/ui/modal-shell";
 import { cn } from "@/lib/utils";
 
 interface ConfirmDialogProps {
@@ -25,20 +26,14 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-[90] flex items-center justify-center p-4"
-      role="presentation"
+    <ModalShell
+      open={open}
+      onClose={onCancel}
+      zClass="z-[90]"
+      backdropDisabled={busy}
+      labelledBy="confirm-title"
     >
-      <button
-        type="button"
-        className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
-        aria-label="Dismiss"
-        onClick={onCancel}
-        disabled={busy}
-      />
       <div
         role="alertdialog"
         aria-modal="true"
@@ -96,6 +91,6 @@ export function ConfirmDialog({
           </Button>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

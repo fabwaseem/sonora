@@ -365,7 +365,7 @@ export function SetupWizard({
               {error}
             </div>
 
-            <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+            <div className="flex flex-row justify-center gap-2">
               {!offline && !launchFailed ? (
                 <Button
                   variant="secondary"

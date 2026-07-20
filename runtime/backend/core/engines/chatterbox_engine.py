@@ -25,31 +25,26 @@ from typing import Any
 
 from . import Engine, EngineResult, EngineSynthRequest
 
+from .language_catalog import (
+    CHATTERBOX_LANGUAGE_IDS,
+    LANGUAGE_LABELS,
+    lang_entries,
+    normalize_iso,
+)
+
 log = logging.getLogger(__name__)
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[2]  # backend/
 
-SUPPORTED_LANGUAGE_IDS: frozenset[str] = frozenset({
-    "ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi",
-    "it", "ja", "ko", "ms", "nl", "no", "pl", "pt", "ru", "sv",
-    "sw", "tr", "zh",
-})
-
-_LANGUAGE_LABELS: dict[str, str] = {
-    "ar": "Arabic", "da": "Danish", "de": "German", "el": "Greek",
-    "en": "English", "es": "Spanish", "fi": "Finnish", "fr": "French",
-    "he": "Hebrew", "hi": "Hindi", "it": "Italian", "ja": "Japanese",
-    "ko": "Korean", "ms": "Malay", "nl": "Dutch", "no": "Norwegian",
-    "pl": "Polish", "pt": "Portuguese", "ru": "Russian", "sv": "Swedish",
-    "sw": "Swahili", "tr": "Turkish", "zh": "Chinese",
-}
+SUPPORTED_LANGUAGE_IDS: frozenset[str] = frozenset(CHATTERBOX_LANGUAGE_IDS)
+_LANGUAGE_LABELS = LANGUAGE_LABELS
 
 
 def _normalize_language_id(value: str | None, default: str) -> str:
     """Coerce a voice-language code into a Chatterbox-compatible id."""
-    if not value:
+    candidate = normalize_iso(value, default=default)
+    if candidate == "auto":
         return default
-    candidate = value.strip().lower().split("-")[0].split("_")[0][:2]
     if candidate in SUPPORTED_LANGUAGE_IDS:
         return candidate
     log.warning(
@@ -217,10 +212,7 @@ class ChatterboxEngine(Engine):
         return []
 
     def languages(self) -> list[dict[str, str]]:
-        return [
-            {"code": c, "label": _LANGUAGE_LABELS.get(c, c)}
-            for c in sorted(SUPPORTED_LANGUAGE_IDS)
-        ]
+        return lang_entries(sorted(SUPPORTED_LANGUAGE_IDS))
 
     # -- synthesis
     def synthesize(self, req: EngineSynthRequest) -> EngineResult:

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import Engine, EngineResult, EngineSynthRequest
+from .language_catalog import OMNIVOICE_LANGUAGE_IDS, lang_entries
 
 log = logging.getLogger(__name__)
 
@@ -53,8 +54,8 @@ class OmniVoiceEngine(Engine):
     model_url = "https://huggingface.co/k2-fsa/OmniVoice"
     description = (
         "k2-fsa's 0.6B zero-shot multilingual TTS (600+ languages). Voice "
-        "cloning from a short reference clip. Runs in its own isolated "
-        "environment. ~0.6B weights download on first use."
+        "cloning from a short reference clip. Pick a speech language for "
+        "guidance, or leave Auto. Runs in its own isolated environment."
     )
 
     def __init__(
@@ -135,12 +136,19 @@ class OmniVoiceEngine(Engine):
         return self._worker_python.parent.parent / ".omnivoice-ready"
 
     def downloaded(self) -> bool:
-        # OmniVoice weights live in the shared HF cache (backend/models/), which
-        # both the main process and the isolated worker read. Probe it so the UI
-        # can offer a Download (with progress) before the first worker load.
+        from backend.scripts.download_models import catalog_filters_for_repo
         from ..model_cache import model_downloaded
 
-        return model_downloaded(self._model_id)
+        allow, ignore = catalog_filters_for_repo(self._model_id)
+        return model_downloaded(
+            self._model_id,
+            allow_patterns=allow,
+            ignore_patterns=ignore,
+        )
+
+    def languages(self) -> list[dict[str, str]]:
+        # Curated common set; OmniVoice still handles many more via Auto.
+        return lang_entries(OMNIVOICE_LANGUAGE_IDS)
 
     def engine_info(self) -> dict[str, Any]:
         # Report the device the worker actually resolved to once loaded; before

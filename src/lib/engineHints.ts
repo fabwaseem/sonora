@@ -102,6 +102,161 @@ export function isSynthLangEngine(
   return languageCount > 0 && !isFilterLangEngine(engineName);
 }
 
+/** Engines that are the broad multilingual / all-language path. */
+export function isOpenWorldLangEngine(
+  engineName: string | null | undefined,
+): boolean {
+  return engineName === "omnivoice";
+}
+
+/**
+ * Canonical Models-modal speech-language list (one English, includes Urdu, etc.).
+ * Sorted by label. Do not build this from a raw engine union — that duplicates
+ * English via en / en-us / en-gb / legacy "English" codes.
+ */
+export const SPEECH_FOCUS_LANGUAGES: { code: string; label: string }[] = [
+  { code: "af", label: "Afrikaans" },
+  { code: "sq", label: "Albanian" },
+  { code: "am", label: "Amharic" },
+  { code: "ar", label: "Arabic" },
+  { code: "hy", label: "Armenian" },
+  { code: "az", label: "Azerbaijani" },
+  { code: "eu", label: "Basque" },
+  { code: "be", label: "Belarusian" },
+  { code: "bn", label: "Bengali" },
+  { code: "bs", label: "Bosnian" },
+  { code: "bg", label: "Bulgarian" },
+  { code: "my", label: "Burmese" },
+  { code: "ca", label: "Catalan" },
+  { code: "zh", label: "Chinese" },
+  { code: "hr", label: "Croatian" },
+  { code: "cs", label: "Czech" },
+  { code: "da", label: "Danish" },
+  { code: "nl", label: "Dutch" },
+  { code: "en", label: "English" },
+  { code: "et", label: "Estonian" },
+  { code: "fi", label: "Finnish" },
+  { code: "fr", label: "French" },
+  { code: "gl", label: "Galician" },
+  { code: "ka", label: "Georgian" },
+  { code: "de", label: "German" },
+  { code: "el", label: "Greek" },
+  { code: "gu", label: "Gujarati" },
+  { code: "ha", label: "Hausa" },
+  { code: "he", label: "Hebrew" },
+  { code: "hi", label: "Hindi" },
+  { code: "hu", label: "Hungarian" },
+  { code: "is", label: "Icelandic" },
+  { code: "id", label: "Indonesian" },
+  { code: "ga", label: "Irish" },
+  { code: "it", label: "Italian" },
+  { code: "ja", label: "Japanese" },
+  { code: "jv", label: "Javanese" },
+  { code: "kn", label: "Kannada" },
+  { code: "kk", label: "Kazakh" },
+  { code: "km", label: "Khmer" },
+  { code: "ko", label: "Korean" },
+  { code: "ku", label: "Kurdish" },
+  { code: "ky", label: "Kyrgyz" },
+  { code: "lo", label: "Lao" },
+  { code: "lv", label: "Latvian" },
+  { code: "lt", label: "Lithuanian" },
+  { code: "mk", label: "Macedonian" },
+  { code: "ms", label: "Malay" },
+  { code: "ml", label: "Malayalam" },
+  { code: "mr", label: "Marathi" },
+  { code: "mn", label: "Mongolian" },
+  { code: "ne", label: "Nepali" },
+  { code: "no", label: "Norwegian" },
+  { code: "ps", label: "Pashto" },
+  { code: "fa", label: "Persian" },
+  { code: "pl", label: "Polish" },
+  { code: "pt", label: "Portuguese" },
+  { code: "pa", label: "Punjabi" },
+  { code: "ro", label: "Romanian" },
+  { code: "ru", label: "Russian" },
+  { code: "sr", label: "Serbian" },
+  { code: "si", label: "Sinhala" },
+  { code: "sk", label: "Slovak" },
+  { code: "sl", label: "Slovenian" },
+  { code: "so", label: "Somali" },
+  { code: "es", label: "Spanish" },
+  { code: "sw", label: "Swahili" },
+  { code: "sv", label: "Swedish" },
+  { code: "tl", label: "Tagalog" },
+  { code: "ta", label: "Tamil" },
+  { code: "te", label: "Telugu" },
+  { code: "th", label: "Thai" },
+  { code: "tr", label: "Turkish" },
+  { code: "uk", label: "Ukrainian" },
+  { code: "ur", label: "Urdu" },
+  { code: "uz", label: "Uzbek" },
+  { code: "vi", label: "Vietnamese" },
+  { code: "cy", label: "Welsh" },
+  { code: "yo", label: "Yoruba" },
+  { code: "zu", label: "Zulu" },
+].sort((a, b) => a.label.localeCompare(b.label));
+
+/** Human label for language coverage on model cards. */
+export function engineLanguageCoverageLabel(engine: {
+  name: string;
+  languages?: { code: string }[];
+}): string | null {
+  const n = engine.languages?.length ?? 0;
+  if (engine.name === "omnivoice") return "600+ languages";
+  if (n <= 0) return null;
+  return `${n} language${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * Prefer engines that list `languageCode` (ISO). OmniVoice always ranks first
+ * for open-world coverage; Kokoro only for its voice groups.
+ */
+export function recommendEnginesForLanguage(
+  languageCode: string | null | undefined,
+  engines: { name: string; languages?: { code: string }[] }[],
+): string[] {
+  const raw = (languageCode || "").trim().toLowerCase();
+  if (!raw || raw === "auto") {
+    return ["omnivoice", "voxcpm", "chatterbox", "qwen", "kokoro", "vibevoice"];
+  }
+  const primary =
+    raw === "en-us" || raw === "en-gb"
+      ? "en"
+      : raw.split("-")[0]?.split("_")[0] || raw;
+  const priority = [
+    "omnivoice",
+    "voxcpm",
+    "chatterbox",
+    "qwen",
+    "kokoro",
+    "vibevoice",
+  ];
+  const byName = new Map(engines.map((e) => [e.name, e]));
+  const ranked: string[] = [];
+  for (const name of priority) {
+    const eng = byName.get(name);
+    if (!eng) continue;
+    if (name === "omnivoice" || name === "vibevoice") {
+      ranked.push(name);
+      continue;
+    }
+    const codes = new Set(
+      (eng.languages ?? []).map((l) => {
+        const c = l.code.toLowerCase();
+        if (c === "en-us" || c === "en-gb") return "en";
+        return c.split("-")[0] || c;
+      }),
+    );
+    if (name === "kokoro") {
+      if (codes.has(primary) || codes.has(raw)) ranked.push(name);
+      continue;
+    }
+    if (codes.has(raw) || codes.has(primary)) ranked.push(name);
+  }
+  return ranked;
+}
+
 export const QUALITY_TIMESTEPS = {
   fast: 5,
   balanced: 10,

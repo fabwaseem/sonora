@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowsClockwise,
-  CaretDown,
   CaretRight,
   CircleNotch,
-  ClosedCaptioning,
   DownloadSimple,
+  GearSix,
   MagicWand,
   Microphone,
-  MusicNotes,
   Pause,
   Play,
   SpeakerHigh,
@@ -16,6 +14,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { BootScreen } from "@/components/BootScreen";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { GenerateDock } from "@/components/GenerateDock";
@@ -29,6 +28,7 @@ import { ToastHost, type ToastItem } from "@/components/ToastHost";
 import { EngineManager } from "@/components/EngineManager";
 import { AsrManager } from "@/components/AsrManager";
 import { DownloadsManager } from "@/components/DownloadsManager";
+import { SettingsModal } from "@/components/SettingsModal";
 import type { EngineJobKind } from "@/components/EngineJobDialog";
 import { useEngineJobs, isAsrJobEngine } from "@/hooks/useEngineJobs";
 import { api as desktopApi } from "@/lib/api";
@@ -164,6 +164,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
   const [globalBarOpen, setGlobalBarOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [managerOpen, setManagerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [asrManagerOpen, setAsrManagerOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
@@ -1175,9 +1176,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
       active: mode === "voices",
       onClick: () => setMode("voices"),
     },
-    { id: "changer", label: "Voice changer", icon: ArrowsClockwise, disabled: true },
-    { id: "dubbing", label: "Dubbing", icon: ClosedCaptioning, disabled: true },
-    { id: "sfx", label: "Text to SFX", icon: MusicNotes, disabled: true },
+    {
+      id: "settings",
+      label: "Settings",
+      icon: GearSix,
+      active: settingsOpen,
+      onClick: () => setSettingsOpen(true),
+    },
   ];
 
   return (
@@ -1303,7 +1308,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         </button>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-0 p-3 pt-2 lg:grid-cols-[220px_minmax(0,1fr)_300px] lg:gap-3">
+      <div className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)_300px] gap-3 p-3 pt-2">
         {/* —— Left nav —— */}
         <aside className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
           <div className="mb-6 flex items-center gap-2.5 px-1">
@@ -1419,8 +1424,11 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                       ) : null}
                       {activeInfo && activeInfo.languages.length > 0 ? (
                         <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
-                          {activeInfo.languages.length} lang
-                          {activeInfo.languages.length === 1 ? "" : "s"}
+                          {activeEngine === "omnivoice"
+                            ? "600+ lang"
+                            : `${activeInfo.languages.length} lang${
+                                activeInfo.languages.length === 1 ? "" : "s"
+                              }`}
                         </span>
                       ) : null}
                       {activeInfo?.license ? (
@@ -1815,25 +1823,20 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 <span className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
                   Language
                 </span>
-                <div className="relative">
-                  <select
-                    value={langFilter}
-                    disabled={busy}
-                    onChange={(e) => setLangFilter(e.target.value)}
-                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <option value="all">All languages</option>
-                    {filterLanguages.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label || l.code}
-                      </option>
-                    ))}
-                  </select>
-                  <CaretDown
-                    size={12}
-                    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
-                  />
-                </div>
+                <Select
+                  value={langFilter}
+                  disabled={busy}
+                  shape="pill"
+                  size="md"
+                  onChange={setLangFilter}
+                  options={[
+                    { value: "all", label: "All languages" },
+                    ...filterLanguages.map((l) => ({
+                      value: l.code,
+                      label: l.label || l.code,
+                    })),
+                  ]}
+                />
               </label>
             ) : null}
 
@@ -1842,25 +1845,26 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 <span className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
                   Speech language
                 </span>
-                <div className="relative">
-                  <select
-                    value={synthLanguage}
-                    disabled={busy}
-                    onChange={(e) => setSynthLanguage(e.target.value)}
-                    className="w-full appearance-none rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] py-2 pl-3 pr-8 text-[13px] text-[var(--color-fg)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <option value="">Auto</option>
-                    {activeInfo?.languages.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label || l.name || l.code}
-                      </option>
-                    ))}
-                  </select>
-                  <CaretDown
-                    size={12}
-                    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-faint)]"
-                  />
-                </div>
+                <Select
+                  value={synthLanguage}
+                  disabled={busy}
+                  shape="pill"
+                  size="md"
+                  onChange={setSynthLanguage}
+                  options={[
+                    {
+                      value: "",
+                      label:
+                        activeEngine === "omnivoice"
+                          ? "Auto (600+ languages)"
+                          : "Auto",
+                    },
+                    ...(activeInfo?.languages.map((l) => ({
+                      value: l.code,
+                      label: l.label || l.name || l.code,
+                    })) ?? []),
+                  ]}
+                />
               </label>
             ) : null}
 
@@ -2135,6 +2139,11 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         onClose={() => setManagerOpen(false)}
         onSwitch={switchEngine}
         onOpenDownloads={openDownloads}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
       />
 
       <AsrManager
