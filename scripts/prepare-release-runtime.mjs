@@ -43,7 +43,7 @@ const pyCandidates =
       ]
     : [["python3", protectArgs], ["python", protectArgs]];
 
-let protected = false;
+let didProtect = false;
 for (const [cmd, args] of pyCandidates) {
   const probe = spawnSync(cmd, ["--version"], {
     cwd: root,
@@ -53,11 +53,11 @@ for (const [cmd, args] of pyCandidates) {
   if (probe.status !== 0) continue;
   console.log(`\n▶ Protecting backend with ${cmd} ${args.filter((a) => a.startsWith("-") || a.endsWith(".py")).join(" ")}…`);
   run(cmd, args);
-  protected = true;
+  didProtect = true;
   break;
 }
 
-if (!protected) {
+if (!didProtect) {
   console.error("✖ No Python found to run scripts/protect_backend.py");
   process.exit(1);
 }

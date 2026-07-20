@@ -185,9 +185,6 @@ def _generate_one(
         raise RuntimeError(f"No image payload for {voice['id']}")
     raw = base64.b64decode(raw_b64)
     _to_avatar_jpeg(raw, dest, out_px=out_px, jpeg_quality=jpeg_quality)
-
-    prompt_path = dest.with_suffix(".prompt.txt")
-    prompt_path.write_text(prompt + "\n", encoding="utf-8")
     return dest
 
 

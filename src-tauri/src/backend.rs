@@ -280,7 +280,8 @@ fn should_preserve_on_restage(name: &str) -> bool {
 }
 
 /// Remove previously staged app code so updates cannot leave orphan `.py`
-/// sources beside new `.pyd` modules. Preserves venvs, models, cache, uploads.
+/// sources beside new `.pyd` modules. Preserves venvs, models, cache, uploads,
+/// and the managed CPython under `tools/python` (venv home).
 #[cfg(not(debug_assertions))]
 fn purge_replaceable_runtime(dest: &Path) -> std::io::Result<()> {
     if !dest.is_dir() {
@@ -292,6 +293,12 @@ fn purge_replaceable_runtime(dest: &Path) -> std::io::Result<()> {
         let name_str = name.to_string_lossy();
         let path = entry.path();
         if name_str == "backend" && path.is_dir() {
+            purge_replaceable_dir(&path)?;
+            continue;
+        }
+        if name_str == "tools" && path.is_dir() {
+            // Keep tools/python (uv-managed interpreter). Replace the rest
+            // (envdetect, etc.) from the bundle.
             purge_replaceable_dir(&path)?;
             continue;
         }
@@ -331,12 +338,75 @@ fn remove_path_all(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Drop readable `.py` leftovers that NSIS updates leave beside `.pyd` modules.
+/// Keeps package markers (`__init__.py`) only.
+#[cfg(not(debug_assertions))]
+fn strip_orphan_python_sources(runtime: &Path) {
+    let protected = runtime.join(".sonora-protected").is_file();
+    let has_pyd = runtime
+        .join("backend")
+        .join("cli.cp312-win_amd64.pyd")
+        .is_file()
+        || runtime
+            .join("backend")
+            .read_dir()
+            .ok()
+            .map(|entries| {
+                entries.flatten().any(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("pyd"))
+                })
+            })
+            .unwrap_or(false);
+    if !protected && !has_pyd {
+        return;
+    }
+
+    // Top-level studio.py next to studio*.pyd
+    let studio_py = runtime.join("studio.py");
+    if studio_py.is_file() {
+        let _ = std::fs::remove_file(&studio_py);
+    }
+
+    for rel in ["backend", "tools"] {
+        strip_py_tree(&runtime.join(rel));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn strip_py_tree(dir: &Path) {
+    if !dir.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let path = entry.path();
+        if should_preserve_on_restage(&name_str) {
+            continue;
+        }
+        if path.is_dir() {
+            strip_py_tree(&path);
+            continue;
+        }
+        if name_str.ends_with(".py") && name_str != "__init__.py" {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 #[cfg(not(debug_assertions))]
 fn stage_runtime(bundled: &Path, dest: &Path) -> std::io::Result<()> {
-    // Wipe old app code first (keeps venv/models). A plain merge copy would leave
-    // legacy `.py` files next to protected `.pyd` modules after an update.
+    // Wipe old app code first (keeps venv/models/tools/python). A plain merge
+    // copy would leave legacy `.py` files next to protected `.pyd` modules.
     purge_replaceable_runtime(dest)?;
     copy_dir_selective(bundled, dest)?;
+    strip_orphan_python_sources(dest);
     let ver = read_version(bundled).unwrap_or_else(|| "unknown".into());
     std::fs::write(dest.join(".bundled-version"), format!("{ver}\n"))?;
     hide_path(dest);
@@ -447,11 +517,13 @@ pub fn runtime_dir(app: &AppHandle) -> Result<PathBuf, String> {
 pub fn is_setup_complete(runtime: &Path) -> bool {
     runtime.join("backend").join(".desktop-ready").is_file()
         && venv_python(runtime).is_file()
+        && managed_cpython_ok(runtime)
 }
 
 pub fn is_env_ready(runtime: &Path) -> bool {
     runtime.join("backend").join(".desktop-env-ready").is_file()
         && venv_python(runtime).is_file()
+        && managed_cpython_ok(runtime)
 }
 
 pub fn venv_dir(runtime: &Path) -> PathBuf {
@@ -466,13 +538,48 @@ pub fn venv_python(runtime: &Path) -> PathBuf {
     }
 }
 
+/// uv installs CPython under `runtime/tools/python/...`. The venv's
+/// `python.exe` is only a trampoline — if this tree is missing the backend
+/// cannot start (seen after a bad update purge).
+pub fn managed_cpython_ok(runtime: &Path) -> bool {
+    let root = runtime.join("tools").join("python");
+    if !root.is_dir() {
+        return false;
+    }
+    fn has_python(dir: &Path, depth: u8) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if path.is_file()
+                && (name_str.eq_ignore_ascii_case("python.exe")
+                    || name_str == "python"
+                    || name_str == "python3")
+            {
+                return true;
+            }
+            if path.is_dir() && has_python(&path, depth - 1) {
+                return true;
+            }
+        }
+        false
+    }
+    has_python(&root, 4)
+}
+
 /// Decide whether an interrupted install can resume or must be wiped.
 ///
 /// - `continue` — venv/python look usable; rerun setup (idempotent skips).
 /// - `fresh` — nothing meaningful started yet.
 /// - `repair` — markers or half-built venv without a working python → reset first.
 pub fn setup_resume_mode(runtime: &Path) -> &'static str {
-    let py_ok = venv_python(runtime).is_file();
+    let py_ok = venv_python(runtime).is_file() && managed_cpython_ok(runtime);
     let venv_exists = venv_dir(runtime).is_dir();
     let env_marker = runtime
         .join("backend")
@@ -541,13 +648,52 @@ pub fn setup_script_path(app: &AppHandle) -> Result<PathBuf, String> {
 pub fn cleanup_legacy_install_files(app: &AppHandle) {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(resource) = app.path().resource_dir() {
+        // NSIS updates leave old `.py` next to new `.pyd` in the install dir.
+        strip_orphan_python_sources(&resource.join("runtime"));
         roots.push(resource);
     }
     if let Ok(data) = app.path().app_data_dir() {
+        strip_orphan_python_sources(&data.join("runtime"));
+        cleanup_avatar_prompt_files(&data.join("runtime").join("backend").join("voice_avatars"));
         roots.push(data);
     }
-    for root in roots {
+    for root in &roots {
         cleanup_scripts_dir(&root.join("scripts"));
+        cleanup_avatar_prompt_files(&root.join("runtime").join("backend").join("voice_avatars"));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn cleanup_avatar_prompt_files(avatars: &Path) {
+    if !avatars.is_dir() {
+        return;
+    }
+    let Ok(walker) = std::fs::read_dir(avatars) else {
+        return;
+    };
+    // voice_avatars/<folder>/*.prompt.txt
+    for folder in walker.flatten() {
+        let path = folder.path();
+        if !path.is_dir() {
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".prompt.txt"))
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.ends_with(".prompt.txt") {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
     }
 }
 

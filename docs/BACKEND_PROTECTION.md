@@ -33,7 +33,8 @@ IP to protect is **our** orchestration, ASR/TTS glue, and product logic.
 
 Legacy installs that still have readable `.py` under AppData are restaged when
 a protected bundle is detected, even if the version stamp already matched after
-an older merge-only copy.
+an older merge-only copy. Restaging **preserves** `tools/python` (managed
+CPython), venvs, and models — never delete those on update.
 
 Entry points use `python -c "from … import main; main()"` because compiled
 extension modules cannot be started with `python -m`.

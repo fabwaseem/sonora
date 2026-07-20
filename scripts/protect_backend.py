@@ -100,6 +100,10 @@ def copy_runtime() -> None:
                 ".bundled-version",
             }:
                 ignored.add(name)
+                continue
+            # Avatar generation prompts — local tooling only, never ship.
+            if name.endswith(".prompt.txt"):
+                ignored.add(name)
         return ignored
 
     log(f"copying {SRC} -> {DEST}")
