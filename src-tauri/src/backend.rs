@@ -660,6 +660,7 @@ pub fn cleanup_legacy_install_files(app: &AppHandle) {
     for root in &roots {
         cleanup_scripts_dir(&root.join("scripts"));
         cleanup_avatar_prompt_files(&root.join("runtime").join("backend").join("voice_avatars"));
+        cleanup_backend_dev_scripts(&root.join("runtime").join("backend").join("scripts"));
     }
 }
 
@@ -718,6 +719,48 @@ fn cleanup_scripts_dir(scripts: &Path) {
         } else {
             std::fs::remove_file(&path)
         };
+    }
+}
+
+/// `backend/scripts/` only needs `download_models` at runtime. Drop voice-gen
+/// helpers left behind by older installers.
+#[cfg(not(debug_assertions))]
+fn cleanup_backend_dev_scripts(scripts: &Path) {
+    if !scripts.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(scripts) else {
+        return;
+    };
+    const JUNK: &[&str] = &[
+        "fetch_builtin_voices.py",
+        "gen_demo_voices.py",
+        "gen_demo_voices.ps1",
+        "gen_elevenlabs_voices.py",
+    ];
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let path = entry.path();
+        if JUNK.iter().any(|j| *j == name_str) {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        if name_str == "__pycache__" {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        // Also drop compiled leftovers of those tools if present.
+        if name_str.starts_with("fetch_builtin_voices.")
+            || name_str.starts_with("gen_demo_voices.")
+            || name_str.starts_with("gen_elevenlabs_voices.")
+        {
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
     }
 }
 

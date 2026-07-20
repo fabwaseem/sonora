@@ -66,6 +66,14 @@ KEEP_PY_NAMES = {
     "__init__.py",
 }
 
+# Dev-only helpers under backend/scripts/ — never ship (download_models stays).
+SKIP_RELEASE_FILES = {
+    "fetch_builtin_voices.py",
+    "gen_demo_voices.py",
+    "gen_demo_voices.ps1",
+    "gen_elevenlabs_voices.py",
+}
+
 
 def log(msg: str) -> None:
     print(f"[protect] {msg}", flush=True)
@@ -103,6 +111,9 @@ def copy_runtime() -> None:
                 continue
             # Avatar generation prompts — local tooling only, never ship.
             if name.endswith(".prompt.txt"):
+                ignored.add(name)
+                continue
+            if name in SKIP_RELEASE_FILES:
                 ignored.add(name)
         return ignored
 
