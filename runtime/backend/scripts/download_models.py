@@ -134,6 +134,20 @@ MODEL_CATALOG: dict[str, dict] = {
         "label": "Whisper Large v3 (ASR)",
         "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
     },
+    "whisper-urdu-turbo": {
+        "repo_id": "kingabzpro/whisper-large-v3-turbo-urdu",
+        "size": "~1.6 GB",
+        "label": "Whisper Urdu Turbo (ASR)",
+        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
+        "ignore_patterns": ["runs/*", "training_args.bin"],
+    },
+    "whisper-urdu": {
+        "repo_id": "kingabzpro/whisper-large-v3-urdu",
+        "size": "~3.0 GB",
+        "label": "Whisper Urdu Large (ASR)",
+        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
+        "ignore_patterns": ["runs/*", "training_args.bin"],
+    },
 }
 
 

@@ -41,6 +41,9 @@ _DICTATE_SPEECH_FRAME = 0.018
 _DICTATE_MIN_SPEECH_RATIO = 0.08
 _DICTATE_MIN_SPEECH_SEC = 0.22
 
+# Bias decoder toward Nastaliq when no user dictionary prompt is set.
+_URDU_DEFAULT_PROMPT = "یہ ایک صاف اردو تقریر ہے۔"
+
 
 def _lang_from_token(token: str | None) -> str:
     """`"<|en|>"` -> `"en"`. Passes bare codes through; `None`/`""` -> `""`."""
@@ -92,6 +95,7 @@ class WhisperEngine(AsrEngine):
         license: str | None = None,
         size_label: str = "",
         tier: str = "",
+        specialized_language: str | None = None,
     ) -> None:
         self._model_id = model_id
         self._device_request = device_request
@@ -100,6 +104,9 @@ class WhisperEngine(AsrEngine):
         self._pipe = None
         self.size_label = size_label
         self.tier = tier
+        self._specialized_language = (
+            (specialized_language or "").strip().lower() or None
+        )
         if name is not None:
             self.name = name
         if display_name is not None:
@@ -148,6 +155,17 @@ class WhisperEngine(AsrEngine):
             torch_dtype=dtype,
             device=device,
         )
+        # Fine-tunes often ship sticky forced_decoder_ids; clear so language=
+        # in generate_kwargs actually wins (see Urdu turbo card).
+        try:
+            gen = getattr(self._model, "generation_config", None)
+            if gen is not None:
+                gen.forced_decoder_ids = None
+                if hasattr(gen, "suppress_tokens"):
+                    # Keep default suppress list; don't wipe.
+                    pass
+        except Exception:  # noqa: BLE001
+            log.debug("could not clear forced_decoder_ids", exc_info=True)
         log.info("Whisper loaded on %s in %.1fs", device, time.perf_counter() - t0)
 
     def unload(self) -> None:
@@ -200,11 +218,55 @@ class WhisperEngine(AsrEngine):
             return []
 
     def engine_info(self) -> dict[str, Any]:
-        return {
+        info = {
             "model_id": self._model_id,
             "device": self._device() if self.is_loaded() else self._device_request,
             "dtype": "float16" if self._device_request != "cpu" else "float32",
         }
+        if self._specialized_language:
+            info["specialized_language"] = self._specialized_language
+        return info
+
+    def _resolve_language(self, req_language: str | None, wav) -> str:
+        """Force specialist language on Auto; avoid ar/fa mis-detect for Urdu."""
+        language = (req_language or "").strip().lower()
+        if language and language != "auto":
+            return language
+        if self._specialized_language:
+            return self._specialized_language
+        return self._detect_language(wav)
+
+    def _build_generate_kwargs(
+        self,
+        language: str,
+        *,
+        prompt: str | None = None,
+        for_urdu: bool = False,
+    ) -> dict[str, Any]:
+        """Build generate_kwargs. Urdu gets beam search + Nastaliq hint."""
+        # Keep generate_kwargs minimal — temperature tuples / forced timestamps
+        # have crashed transformers Whisper with
+        # `forward() got an unexpected keyword argument 'input_ids'`.
+        generate_kwargs: dict[str, Any] = {
+            "task": "transcribe",
+            "language": language or None,
+        }
+        if for_urdu:
+            # Beam search improves Urdu word boundaries on fine-tunes + stock.
+            generate_kwargs["num_beams"] = 5
+            generate_kwargs["condition_on_prev_tokens"] = False
+
+        use_prompt = (prompt or "").strip()
+        if not use_prompt and for_urdu:
+            use_prompt = _URDU_DEFAULT_PROMPT
+        if use_prompt and self._processor is not None:
+            try:
+                generate_kwargs["prompt_ids"] = self._processor.get_prompt_ids(
+                    use_prompt[:800]
+                )
+            except Exception:  # noqa: BLE001
+                log.debug("whisper prompt_ids unavailable", exc_info=True)
+        return generate_kwargs
 
     # -- inference
     def _detect_language(self, wav) -> str:
@@ -263,25 +325,13 @@ class WhisperEngine(AsrEngine):
                 segments=[],
             )
 
-        language = (req.language or "").strip().lower()
-        if not language or language == "auto":
-            language = self._detect_language(wav)
-
-        # Keep generate_kwargs minimal — temperature tuples / forced timestamps
-        # have crashed transformers Whisper with
-        # `forward() got an unexpected keyword argument 'input_ids'`.
-        generate_kwargs: dict[str, Any] = {
-            "task": "transcribe",
-            "language": language or None,
-        }
-        prompt = (req.prompt or "").strip()
-        if prompt and self._processor is not None:
-            try:
-                generate_kwargs["prompt_ids"] = self._processor.get_prompt_ids(
-                    prompt[:800]
-                )
-            except Exception:  # noqa: BLE001
-                log.debug("whisper prompt_ids unavailable", exc_info=True)
+        language = self._resolve_language(req.language, wav)
+        for_urdu = language == "ur" or self._specialized_language == "ur"
+        generate_kwargs = self._build_generate_kwargs(
+            language,
+            prompt=req.prompt,
+            for_urdu=for_urdu,
+        )
 
         t0 = time.perf_counter()
         try:
@@ -346,9 +396,7 @@ class WhisperEngine(AsrEngine):
             )
             return
 
-        language = (req.language or "").strip().lower()
-        if not language or language == "auto":
-            language = self._detect_language(wav)
+        language = self._resolve_language(req.language, wav)
 
         try:
             yield from self._stream_tokens(wav, language, req, duration, speech_ratio)
@@ -359,22 +407,16 @@ class WhisperEngine(AsrEngine):
         # Fallback: re-decode growing audio prefixes for progressive partials.
         t0 = time.perf_counter()
         last = ""
+        for_urdu = language == "ur" or self._specialized_language == "ur"
         for frac in (0.5, 0.75, 1.0):
             n = max(int(len(wav) * frac), int(_SAMPLE_RATE * 0.45))
             n = min(n, len(wav))
             prefix = wav[:n].copy()
-            generate_kwargs: dict[str, Any] = {
-                "task": "transcribe",
-                "language": language or None,
-            }
-            prompt = (req.prompt or "").strip()
-            if prompt and self._processor is not None:
-                try:
-                    generate_kwargs["prompt_ids"] = self._processor.get_prompt_ids(
-                        prompt[:800]
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+            generate_kwargs = self._build_generate_kwargs(
+                language,
+                prompt=req.prompt,
+                for_urdu=for_urdu,
+            )
             out = self._pipe(
                 prefix,
                 return_timestamps=False,
@@ -428,6 +470,9 @@ class WhisperEngine(AsrEngine):
             "input_features": input_features,
             "max_new_tokens": 256,
         }
+        for_urdu = language == "ur" or self._specialized_language == "ur"
+        if for_urdu:
+            gen_kwargs["num_beams"] = 5
         try:
             gen_kwargs["forced_decoder_ids"] = (
                 self._processor.get_decoder_prompt_ids(
@@ -439,6 +484,8 @@ class WhisperEngine(AsrEngine):
             pass
 
         prompt = (req.prompt or "").strip()
+        if not prompt and for_urdu:
+            prompt = _URDU_DEFAULT_PROMPT
         if prompt:
             try:
                 prompt_ids = self._processor.get_prompt_ids(prompt[:800])

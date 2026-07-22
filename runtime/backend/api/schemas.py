@@ -211,6 +211,7 @@ class AsrEngineInfoModel(BaseModel):
     active: bool = False
     size: str = ""
     tier: str = ""
+    specialized_language: str | None = None
     languages: list[EngineLanguageModel] = []
 
 

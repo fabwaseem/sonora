@@ -66,9 +66,9 @@ export function EngineManager({
   onOpenDownloads,
 }: EngineManagerProps) {
   const sheetJob = sheet
-    ? Object.values(jobsApi.jobs).find(
+    ? (Object.values(jobsApi.jobs).find(
         (j) => j.engineName === sheet.name && j.kind === sheet.kind,
-      ) ?? null
+      ) ?? null)
     : null;
 
   const runPrimary = async (engine: EngineInfo) => {
@@ -127,162 +127,162 @@ export function EngineManager({
         onClose={onClose}
         backdropDisabled={Boolean(switchingTo)}
       >
-          <div className="panel relative flex max-h-[min(820px,92vh)] w-full flex-col overflow-hidden p-0">
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-5 py-4">
-              <div>
-                <h2 className="font-[family-name:var(--font-display)] text-[20px] font-semibold tracking-tight text-[var(--color-fg)]">
-                  Models
-                </h2>
-                <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-[var(--color-muted)]">
-                  Download a model to use it, or delete it to free space.
-                </p>
-              </div>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                icon={X}
-                disabled={Boolean(switchingTo)}
-                onClick={onClose}
-                title="Close"
-              />
+        <div className="panel relative flex max-h-[min(820px,92vh)] w-full flex-col overflow-hidden p-0">
+          <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-5 py-4">
+            <div>
+              <h2 className="font-[family-name:var(--font-display)] text-[20px] font-semibold tracking-tight text-[var(--color-fg)]">
+                Models
+              </h2>
+              <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-[var(--color-muted)]">
+                Download a model to use it, or delete it to free space.
+              </p>
             </div>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              icon={X}
+              disabled={Boolean(switchingTo)}
+              onClick={onClose}
+              title="Close"
+            />
+          </div>
 
-            <StudioStagger className="min-h-0 flex-1 space-y-2 overflow-auto p-4">
-              {engines.map((engine) => {
-                const action = enginePrimaryAction(engine);
-                const isActive = engine.name === activeName || engine.active;
-                const switching = switchingTo === engine.name;
-                const size = MODEL_SIZE_LABEL[engine.name];
-                const job = jobsApi.jobForEngine(engine.name);
-                const setupBusy =
-                  job?.phase === "running" || job?.phase === "queued";
-                const status =
-                  job?.phase === "running"
-                    ? "Downloading"
-                    : job?.phase === "queued"
-                      ? "Pending"
-                      : engine.partial
-                        ? "Incomplete"
-                        : engineStatusLabel(engine, isActive);
-                const canRemove =
-                  !setupBusy &&
-                  ((DELETABLE.has(engine.name) &&
-                    (Boolean(engine.partial) ||
-                      (engine.downloaded && !isActive))) ||
-                    (INSTALLABLE.has(engine.name) &&
-                      engine.installed &&
-                      !isActive));
-                const langLabel = engineLanguageCoverageLabel(engine);
+          <StudioStagger className="min-h-0 flex-1 space-y-2 overflow-auto p-4">
+            {engines.map((engine) => {
+              const action = enginePrimaryAction(engine);
+              const isActive = engine.name === activeName || engine.active;
+              const switching = switchingTo === engine.name;
+              const size = MODEL_SIZE_LABEL[engine.name];
+              const job = jobsApi.jobForEngine(engine.name);
+              const setupBusy =
+                job?.phase === "running" || job?.phase === "queued";
+              const status =
+                job?.phase === "running"
+                  ? "Downloading"
+                  : job?.phase === "queued"
+                    ? "Pending"
+                    : engine.partial
+                      ? "Incomplete"
+                      : engineStatusLabel(engine, isActive);
+              const canRemove =
+                !setupBusy &&
+                ((DELETABLE.has(engine.name) &&
+                  (Boolean(engine.partial) ||
+                    (engine.downloaded && !isActive))) ||
+                  (INSTALLABLE.has(engine.name) &&
+                    engine.installed &&
+                    !isActive));
+              const langLabel = engineLanguageCoverageLabel(engine);
 
-                return (
-                  <StudioStaggerItem
-                    key={engine.name}
-                    className={cn(
-                      "inset flex flex-row items-stretch justify-between gap-2 p-3",
-                      isActive && "border-[var(--color-accent)]/40",
-                    )}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13px] font-medium text-[var(--color-fg)]">
-                          {engine.display_name}
+              return (
+                <StudioStaggerItem
+                  key={engine.name}
+                  className={cn(
+                    "inset flex flex-row items-stretch justify-between gap-2 p-3",
+                    isActive && "border-[var(--color-accent)]/40",
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-medium text-[var(--color-fg)]">
+                        {engine.display_name}
+                      </span>
+                      {isActive ? (
+                        <span className="rounded-full border border-[var(--color-accent)]/35 bg-[var(--color-accent-soft)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--color-accent)]">
+                          Active
                         </span>
-                        {isActive ? (
-                          <span className="rounded-full border border-[var(--color-accent)]/35 bg-[var(--color-accent-soft)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--color-accent)]">
-                            Active
-                          </span>
-                        ) : null}
-                        {langLabel ? (
-                          <span className="rounded-full bg-[var(--color-surface-2)] px-2 py-0.5 text-[10px] text-[var(--color-muted)]">
-                            {langLabel}
-                          </span>
-                        ) : null}
-                        {size ? (
-                          <span className="font-mono text-[10px] text-[var(--color-faint)]">
-                            {size}
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-muted)]">
-                        {engine.description}
-                      </p>
-                      <div
-                        className={cn(
-                          "mt-2 text-[10px]",
-                          status === "Ready" || status === "Loaded"
-                            ? "text-[var(--color-success)]"
-                            : status === "Downloading" || status === "Pending"
-                              ? "text-[var(--color-accent)]"
-                              : "text-[var(--color-faint)]",
-                        )}
-                      >
-                        {status}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 flex-col items-stretch gap-1.5">
-                      <Button
-                        size="sm"
-                        title={
-                          action === "download"
-                            ? "Download"
-                            : action === "switch"
-                              ? "Use this model"
-                              : undefined
-                        }
-                        disabled={
-                          Boolean(switchingTo) ||
-                          (action === "active" && !setupBusy)
-                        }
-                        icon={
-                          switching || job?.phase === "running"
-                            ? CircleNotch
-                            : action === "download" || job?.phase === "queued"
-                              ? DownloadSimple
-                              : action === "active"
-                                ? CheckCircle
-                                : Waveform
-                        }
-                        className={
-                          switching || job?.phase === "running"
-                            ? "[&_svg]:animate-spin"
-                            : undefined
-                        }
-                        onClick={() => void runPrimary(engine)}
-                      >
-                        {switching
-                          ? "Switching…"
-                          : job?.phase === "running"
-                            ? "Downloading"
-                            : job?.phase === "queued"
-                              ? "Pending"
-                              : action === "active"
-                                ? "Current"
-                          : action === "download"
-                            ? engine.partial
-                              ? "Resume"
-                              : "Download"
-                            : "Use"}
-                      </Button>
-
-                      {canRemove ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          icon={Trash}
-                          title="Delete"
-                          disabled={Boolean(switchingTo)}
-                          onClick={() => openRemove(engine)}
-                        >
-                          Delete
-                        </Button>
+                      ) : null}
+                      {langLabel ? (
+                        <span className="rounded-full bg-[var(--color-surface-2)] px-2 py-0.5 text-[10px] text-[var(--color-muted)]">
+                          {langLabel}
+                        </span>
+                      ) : null}
+                      {size ? (
+                        <span className="font-mono text-[10px] text-[var(--color-faint)]">
+                          {size}
+                        </span>
                       ) : null}
                     </div>
-                  </StudioStaggerItem>
-                );
-              })}
-            </StudioStagger>
-          </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-muted)]">
+                      {engine.description}
+                    </p>
+                    <div
+                      className={cn(
+                        "mt-2 text-[10px]",
+                        status === "Ready" || status === "Loaded"
+                          ? "text-[var(--color-success)]"
+                          : status === "Downloading" || status === "Pending"
+                            ? "text-[var(--color-accent)]"
+                            : "text-[var(--color-faint)]",
+                      )}
+                    >
+                      {status}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 flex-col items-stretch gap-1.5">
+                    <Button
+                      size="sm"
+                      title={
+                        action === "download"
+                          ? "Download"
+                          : action === "switch"
+                            ? "Use this model"
+                            : undefined
+                      }
+                      disabled={
+                        Boolean(switchingTo) ||
+                        (action === "active" && !setupBusy)
+                      }
+                      icon={
+                        switching || job?.phase === "running"
+                          ? CircleNotch
+                          : action === "download" || job?.phase === "queued"
+                            ? DownloadSimple
+                            : action === "active"
+                              ? CheckCircle
+                              : Waveform
+                      }
+                      className={
+                        switching || job?.phase === "running"
+                          ? "[&_svg]:animate-spin"
+                          : undefined
+                      }
+                      onClick={() => void runPrimary(engine)}
+                    >
+                      {switching
+                        ? "Switching…"
+                        : job?.phase === "running"
+                          ? "Downloading"
+                          : job?.phase === "queued"
+                            ? "Pending"
+                            : action === "active"
+                              ? "Current"
+                              : action === "download"
+                                ? engine.partial
+                                  ? "Resume"
+                                  : "Download"
+                                : "Use"}
+                    </Button>
+
+                    {canRemove ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={Trash}
+                        title="Delete"
+                        disabled={Boolean(switchingTo)}
+                        onClick={() => openRemove(engine)}
+                      >
+                        Delete
+                      </Button>
+                    ) : null}
+                  </div>
+                </StudioStaggerItem>
+              );
+            })}
+          </StudioStagger>
+        </div>
       </ModalShell>
 
       {sheet &&
@@ -294,7 +294,12 @@ export function EngineManager({
           job={sheetJob}
           autoStart={sheet.autoStart}
           onStart={async (opts) => {
-            await jobsApi.startJob(sheet.kind, sheet.name, sheet.displayName, opts);
+            await jobsApi.startJob(
+              sheet.kind,
+              sheet.name,
+              sheet.displayName,
+              opts,
+            );
           }}
           onHide={onCloseSheet}
           onDismiss={() => {

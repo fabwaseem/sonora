@@ -45,6 +45,8 @@ class AsrEngineManager:
                 device_request=device_request,
                 size_label=str(spec.get("size") or ""),
                 tier=str(spec.get("tier") or ""),
+                specialized_language=str(spec.get("specialized_language") or "")
+                or None,
             )
 
         preferred = normalize_asr_name(default_name or DEFAULT_ASR_ENGINE)
@@ -159,6 +161,8 @@ class AsrEngineManager:
                     "active": name == self._active,
                     "size": spec.get("size") or getattr(eng, "size_label", "") or "",
                     "tier": spec.get("tier") or getattr(eng, "tier", "") or "",
+                    "specialized_language": spec.get("specialized_language")
+                    or getattr(eng, "_specialized_language", None),
                     "languages": eng.languages(),
                 }
             )

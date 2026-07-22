@@ -56,7 +56,7 @@ const XTTS: EngineCfgHints = {
   ...VIBEVOICE,
   name: "xtts",
   noop: true,
-  hint: "XTTS Urdu-FT: set Speech language to Urdu (or Auto with Urdu text). Clone a native Urdu reference for best quality — English builtins are a weak match.",
+  hint: "XTTS Urdu-FT ignores CFG — quality comes from the reference clip and speech language.",
 };
 
 const VOXCPM: EngineCfgHints = {

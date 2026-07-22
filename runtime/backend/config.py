@@ -93,7 +93,8 @@ class Settings(BaseSettings):
     synth_timeout_s: int = 1800
 
     # Speech-to-text (Whisper family). Not a TTS engine — see services/transcribe.py.
-    # Catalog keys: whisper-tiny | whisper-small | whisper-turbo | whisper-distil | whisper-large-v3
+    # Catalog keys: whisper-tiny | whisper-small | whisper-turbo | whisper-distil |
+    # whisper-large-v3 | whisper-urdu-turbo | whisper-urdu
     asr_default_engine: str = "whisper-turbo"
     # Legacy HF id override (unused when AsrEngineManager catalog is active).
     asr_model_id: str = "openai/whisper-large-v3-turbo"

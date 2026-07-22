@@ -35,7 +35,7 @@ function jobKey(kind: EngineJobKind, engineName: string) {
   return `${kind}:${engineName}`;
 }
 
-function isSetupKind(kind: EngineJobKind): kind is "install" | "download" {
+export function isSetupKind(kind: EngineJobKind): kind is "install" | "download" {
   return kind === "install" || kind === "download";
 }
 
@@ -572,10 +572,13 @@ export function useEngineJobs(
   const queuedJobs = Object.values(jobs)
     .filter((j) => j.phase === "queued")
     .sort((a, b) => (a.queuePosition ?? 0) - (b.queuePosition ?? 0));
+  /** Install/download only — deletes must not appear in Downloads UI / badge. */
+  const downloadRunningJobs = runningJobs.filter((j) => isSetupKind(j.kind));
+  const downloadQueuedJobs = queuedJobs.filter((j) => isSetupKind(j.kind));
   const recentDone = Object.values(jobs).filter((j) => j.phase === "done");
   const recentError = Object.values(jobs).filter((j) => j.phase === "error");
   const activeDownload =
-    runningJobs.find((j) => isSetupKind(j.kind)) ?? null;
+    downloadRunningJobs.find((j) => isSetupKind(j.kind)) ?? null;
 
   useEffect(() => {
     return () => {
@@ -589,6 +592,8 @@ export function useEngineJobs(
     queue,
     runningJobs,
     queuedJobs,
+    downloadRunningJobs,
+    downloadQueuedJobs,
     recentDone,
     recentError,
     activeDownload,

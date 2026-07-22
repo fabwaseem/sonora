@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-#: Ordered for UI display: fast → recommended → quality.
+#: Ordered for UI display: fast → recommended → quality → Urdu specialists.
 ASR_CATALOG: dict[str, dict[str, Any]] = {
     "whisper-tiny": {
         "repo_id": "openai/whisper-tiny",
@@ -60,6 +60,35 @@ ASR_CATALOG: dict[str, dict[str, Any]] = {
         "tier": "quality",
         "license": "MIT",
         "model_url": "https://huggingface.co/openai/whisper-large-v3",
+    },
+    # Urdu fine-tunes (Common Voice) — listed after general Whisper sizes.
+    "whisper-urdu-turbo": {
+        "repo_id": "kingabzpro/whisper-large-v3-turbo-urdu",
+        "size": "~1.6 GB",
+        "label": "Whisper Urdu Turbo",
+        "display_name": "Whisper Urdu Turbo",
+        "description": (
+            "Fine-tuned Whisper turbo for Urdu. Similar size to Turbo; "
+            "stronger on Urdu speech."
+        ),
+        "tier": "balanced",
+        "license": "Apache-2.0",
+        "model_url": "https://huggingface.co/kingabzpro/whisper-large-v3-turbo-urdu",
+        "specialized_language": "ur",
+    },
+    "whisper-urdu": {
+        "repo_id": "kingabzpro/whisper-large-v3-urdu",
+        "size": "~3.0 GB",
+        "label": "Whisper Urdu Large",
+        "display_name": "Whisper Urdu Large",
+        "description": (
+            "Fine-tuned Whisper large-v3 for Urdu. Similar size to Large v3; "
+            "higher Urdu accuracy when wait time is fine."
+        ),
+        "tier": "quality",
+        "license": "Apache-2.0",
+        "model_url": "https://huggingface.co/kingabzpro/whisper-large-v3-urdu",
+        "specialized_language": "ur",
     },
 }
 

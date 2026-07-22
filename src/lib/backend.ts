@@ -70,6 +70,7 @@ export interface AsrEngineInfo {
   active: boolean;
   size: string;
   tier: string;
+  specialized_language?: string | null;
   languages: EngineLanguage[];
   partial?: boolean;
 }
@@ -189,6 +190,8 @@ export const ASR_DOWNLOADABLE = new Set([
   "whisper-turbo",
   "whisper-distil",
   "whisper-large-v3",
+  "whisper-urdu-turbo",
+  "whisper-urdu",
 ]);
 
 export type AsrPrimaryAction = "active" | "download" | "switch";
@@ -274,6 +277,8 @@ export const DELETABLE = new Set([
   "whisper-turbo",
   "whisper-distil",
   "whisper-large-v3",
+  "whisper-urdu-turbo",
+  "whisper-urdu",
 ]);
 
 export const MODEL_SIZE_LABEL: Record<string, string> = {
@@ -290,6 +295,8 @@ export const MODEL_SIZE_LABEL: Record<string, string> = {
   "whisper-turbo": "~1.6 GB",
   "whisper-distil": "~1.5 GB",
   "whisper-large-v3": "~3.0 GB",
+  "whisper-urdu-turbo": "~1.6 GB",
+  "whisper-urdu": "~3.0 GB",
 };
 
 export const ASR_TIER_LABEL: Record<string, string> = {
@@ -435,6 +442,7 @@ type AsrStatusPayload = {
     active?: boolean;
     size?: string;
     tier?: string;
+    specialized_language?: string | null;
     languages?: EngineLanguage[];
   }[];
 };
@@ -453,6 +461,7 @@ function mapAsrEngine(e: NonNullable<AsrStatusPayload["engines"]>[number]): AsrE
     active: Boolean(e.active),
     size: e.size ?? "",
     tier: e.tier ?? "",
+    specialized_language: e.specialized_language ?? null,
     languages: e.languages ?? [],
   };
 }

@@ -1,4 +1,10 @@
-import { Minus, SidebarSimple, Square, X } from "@phosphor-icons/react";
+import {
+  DownloadSimple,
+  Minus,
+  SidebarSimple,
+  Square,
+  X,
+} from "@phosphor-icons/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Button } from "@/components/ui/button";
@@ -13,16 +19,28 @@ interface TitleBarProps {
   /** When true, show control to restore the studio left nav. */
   showSidebarButton?: boolean;
   onShowSidebar?: () => void;
+  /** Downloads control (studio ready). */
+  showDownloadsButton?: boolean;
+  /** Active + queued download count for the badge. */
+  downloadCount?: number;
+  /** True while a download/install is running (spins the icon). */
+  downloadActive?: boolean;
+  onOpenDownloads?: () => void;
 }
 
 export function TitleBar({
   className,
   showSidebarButton = false,
   onShowSidebar,
+  showDownloadsButton = false,
+  downloadCount = 0,
+  downloadActive = false,
+  onOpenDownloads,
 }: TitleBarProps) {
   const win = getCurrentWindow();
   const reduce = useReducedMotion() ?? false;
   const transition = reduce ? { duration: 0.01 } : studioRailTransition;
+  const badge = Math.min(99, Math.max(0, downloadCount));
 
   return (
     <div
@@ -89,6 +107,35 @@ export function TitleBar({
       </div>
 
       <div className="flex items-center gap-0.5">
+        {showDownloadsButton ? (
+          <button
+            type="button"
+            onClick={onOpenDownloads}
+            title={
+              badge > 0
+                ? `Downloads (${badge})`
+                : "Downloads"
+            }
+            aria-label={
+              badge > 0 ? `Downloads, ${badge} in progress` : "Downloads"
+            }
+            className={cn(
+              "relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)]",
+              downloadActive && "text-[var(--color-accent)]",
+            )}
+          >
+            <DownloadSimple
+              size={16}
+              weight={downloadActive || badge > 0 ? "bold" : "regular"}
+              className={cn(downloadActive && "animate-pulse")}
+            />
+            {badge > 0 ? (
+              <span className="absolute -right-0.5 -top-0.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-[var(--color-accent)] px-1 text-[9px] font-semibold leading-none text-white shadow-[0_0_0_2px_var(--color-surface)]">
+                {badge}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
         <Button
           variant="ghost"
           size="icon-sm"

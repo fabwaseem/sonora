@@ -4,7 +4,6 @@ import {
   CaretRight,
   CircleNotch,
   ClockCounterClockwise,
-  DownloadSimple,
   GearSix,
   Keyboard,
   MagicWand,
@@ -13,12 +12,15 @@ import {
   Play,
   SidebarSimple,
   Waveform,
-  X,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
-import { StudioFade, StudioStagger, StudioStaggerItem } from "@/components/ui/studio-fade";
+import {
+  StudioFade,
+  StudioStagger,
+  StudioStaggerItem,
+} from "@/components/ui/studio-fade";
 import {
   STUDIO_NAV_WIDTH,
   TTS_RAIL_WIDTH,
@@ -59,11 +61,7 @@ import {
   type EngineInfo,
   type Voice,
 } from "@/lib/backend";
-import {
-  downloadBlob,
-  WavPlayer,
-  wordCount,
-} from "@/lib/audio";
+import { downloadBlob, WavPlayer, wordCount } from "@/lib/audio";
 import {
   getCfgHints,
   getDefaultCfgForEngine,
@@ -82,7 +80,11 @@ import {
   writeRepeatMode,
   type RepeatMode,
 } from "@/lib/playbackPrefs";
-import { cacheEntryToTake, takeFilename, type GenerationTake } from "@/lib/takes";
+import {
+  cacheEntryToTake,
+  takeFilename,
+  type GenerationTake,
+} from "@/lib/takes";
 import { useSpeechFieldUi } from "@/lib/speechTypography";
 import { inferLanguageFromText } from "@/lib/textDirection";
 import { cn } from "@/lib/utils";
@@ -124,7 +126,13 @@ const SAMPLE_SCRIPTS: { id: string; label: string; text: string }[] = [
 
 const SAMPLE = SAMPLE_SCRIPTS[0].text;
 
-type StudioMode = "tts" | "player" | "stt" | "voices" | "dictation" | "settings";
+type StudioMode =
+  | "tts"
+  | "player"
+  | "stt"
+  | "voices"
+  | "dictation"
+  | "settings";
 type TtsTab = "tts" | "player" | "voices";
 
 const TTS_TABS: { id: TtsTab; label: string; icon: typeof Waveform }[] = [
@@ -141,12 +149,19 @@ interface StudioShellProps {
   backendUrl: string;
   navCollapsed: boolean;
   onNavCollapsedChange: (collapsed: boolean) => void;
+  /** Keep the title-bar downloads control in sync. */
+  onDownloadsChromeChange?: (state: {
+    count: number;
+    active: boolean;
+    open: () => void;
+  }) => void;
 }
 
 export function StudioShell({
   backendUrl,
   navCollapsed,
   onNavCollapsedChange,
+  onDownloadsChromeChange,
 }: StudioShellProps) {
   const reduceMotion = useReducedMotion() ?? false;
   const client = useMemo(() => createBackend(backendUrl), [backendUrl]);
@@ -269,9 +284,7 @@ export function StudioShell({
   const refreshTakes = useCallback(async () => {
     try {
       const data = await client.listCache();
-      setTakes(
-        data.entries.map((e) => cacheEntryToTake(e, voiceNameOf)),
-      );
+      setTakes(data.entries.map((e) => cacheEntryToTake(e, voiceNameOf)));
     } catch {
       /* cache list optional during early boot */
     }
@@ -281,11 +294,14 @@ export function StudioShell({
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const pushToast = useCallback((toast: Omit<ToastItem, "id"> & { id?: string }) => {
-    const id = toast.id ?? crypto.randomUUID();
-    setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
-    return id;
-  }, []);
+  const pushToast = useCallback(
+    (toast: Omit<ToastItem, "id"> & { id?: string }) => {
+      const id = toast.id ?? crypto.randomUUID();
+      setToasts((prev) => [...prev.slice(-2), { ...toast, id }]);
+      return id;
+    },
+    [],
+  );
 
   const ensureTakeLoaded = useCallback(
     async (take: GenerationTake) => {
@@ -360,8 +376,7 @@ export function StudioShell({
         const voiceList = await api.listVoices();
         setVoices(voiceList);
         const data = await api.listCache();
-        const lookup = (id: string) =>
-          voiceList.find((v) => v.id === id)?.name;
+        const lookup = (id: string) => voiceList.find((v) => v.id === id)?.name;
         setTakes(data.entries.map((e) => cacheEntryToTake(e, lookup)));
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -508,32 +523,21 @@ export function StudioShell({
     asrEngines.map((e) => `${e.name}:${e.downloaded}`).join("|"),
   ]);
 
-  const primaryRunning = jobsApi.activeDownload ?? jobsApi.runningJobs[0] ?? null;
-  const primaryQueued = jobsApi.queuedJobs[0] ?? null;
-  const primarySettled =
-    [...jobsApi.recentDone, ...jobsApi.recentError].sort(
-      (a, b) => b.startedAt - a.startedAt,
-    )[0] ?? null;
-  const primaryDone =
-    primarySettled?.phase === "done" ? primarySettled : null;
-  const primaryError =
-    primarySettled?.phase === "error" ? primarySettled : null;
-  const showDownloadBar = Boolean(
-    primaryRunning || primaryQueued || primarySettled,
-  );
-  const downloadPct =
-    primaryRunning?.percent != null
-      ? Math.min(100, Math.max(0, Math.round(primaryRunning.percent)))
-      : null;
-  // job.meta is "4% · 10 MB / 3.09 GB · 1.0 MB/s · ETA 51:20" — drop leading %.
-  const downloadDetail = primaryRunning?.meta
-    ? primaryRunning.meta.replace(/^\d+%\s*·\s*/, "")
-    : null;
-  const waitingCount = jobsApi.queuedJobs.length;
+  const downloadCount =
+    jobsApi.downloadRunningJobs.length + jobsApi.downloadQueuedJobs.length;
+  const downloadActive = jobsApi.downloadRunningJobs.length > 0;
 
   const openDownloads = useCallback(() => {
     setDownloadsOpen(true);
   }, []);
+
+  useEffect(() => {
+    onDownloadsChromeChange?.({
+      count: downloadCount,
+      active: downloadActive,
+      open: openDownloads,
+    });
+  }, [downloadCount, downloadActive, openDownloads, onDownloadsChromeChange]);
 
   const switchEngine = useCallback(
     async (name: string) => {
@@ -690,8 +694,11 @@ export function StudioShell({
       list = base.filter((v) => (v.language ?? "").toLowerCase() === needle);
     } else if (synthLang) {
       // Prefer voices tagged for the active speech language (Urdu refs first).
-      const prefer =
-        (synthLanguage.trim() || inferLanguageFromText(text) || "").toLowerCase();
+      const prefer = (
+        synthLanguage.trim() ||
+        inferLanguageFromText(text) ||
+        ""
+      ).toLowerCase();
       if (prefer) {
         list = [...base].sort((a, b) => {
           const aHit = (a.language ?? "").toLowerCase() === prefer ? 0 : 1;
@@ -799,9 +806,7 @@ export function StudioShell({
     const requestExaggeration = exaggeration;
     const requestSynthLanguage = synthLanguage;
     const resolvedSynthLanguage =
-      requestSynthLanguage.trim() ||
-      inferLanguageFromText(script) ||
-      "";
+      requestSynthLanguage.trim() || inferLanguageFromText(script) || "";
     const requestQuality = quality;
     const requestKokoroSpeed = kokoroSpeed;
     const requestQwen = { ...qwenParams };
@@ -888,7 +893,8 @@ export function StudioShell({
         id: hash ?? `session-${Date.now()}`,
         text: script,
         name:
-          script.split(/\s+/).slice(0, 6).join(" ").slice(0, 48) || "Generation",
+          script.split(/\s+/).slice(0, 6).join(" ").slice(0, 48) ||
+          "Generation",
         voiceName: requestVoiceName,
         voiceId: requestVoiceId,
         engineName: requestEngine,
@@ -1154,11 +1160,7 @@ export function StudioShell({
   };
 
   const transportPlaylist =
-    mode === "player"
-      ? takes
-      : sessionTakes.length > 0
-        ? sessionTakes
-        : takes;
+    mode === "player" ? takes : sessionTakes.length > 0 ? sessionTakes : takes;
   const transportIndex = transportPlaylist.findIndex(
     (t) => t.id === (playerTakeId ?? loadedTakeId),
   );
@@ -1174,8 +1176,7 @@ export function StudioShell({
     return SAMPLE_SCRIPTS.find((s) => s.text.trim() === normalized) ?? null;
   }, [text]);
 
-  const playerTake =
-    (playerTakeId ? findTake(playerTakeId) : null) ?? null;
+  const playerTake = (playerTakeId ? findTake(playerTakeId) : null) ?? null;
   const nowPlayingTake =
     (loadedTakeId ? findTake(loadedTakeId) : null) ?? playerTake;
 
@@ -1211,7 +1212,11 @@ export function StudioShell({
           <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-muted)]">
             {error}
           </p>
-          <Button className="mt-4" icon={ArrowsClockwise} onClick={() => void refresh(client)}>
+          <Button
+            className="mt-4"
+            icon={ArrowsClockwise}
+            onClick={() => void refresh(client)}
+          >
             Retry
           </Button>
         </div>
@@ -1262,1049 +1267,993 @@ export function StudioShell({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg)]">
-      {showDownloadBar ? (
-        <button
-          type="button"
-          onClick={openDownloads}
-          className={cn(
-            "relative z-10 mx-3 mt-3 overflow-hidden rounded-[12px] border text-left transition-colors",
-            primaryRunning &&
-              "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)]/40 hover:bg-[var(--color-accent-soft)]/60",
-            !primaryRunning &&
-              primaryQueued &&
-              "border-[var(--color-border)] bg-[var(--color-inset)] hover:bg-[var(--color-surface-2)]",
-            !primaryRunning &&
-              !primaryQueued &&
-              primaryDone &&
-              "border-[var(--color-success)]/35 bg-[var(--color-success)]/10 hover:bg-[var(--color-success)]/15",
-            !primaryRunning &&
-              !primaryQueued &&
-              primaryError &&
-              "border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10 hover:bg-[var(--color-danger)]/15",
-          )}
-        >
-          {primaryRunning && downloadPct != null ? (
-            <div
-              className="pointer-events-none absolute inset-y-0 left-0 bg-[var(--color-accent)]/18 transition-[width] duration-300"
-              style={{ width: `${downloadPct}%` }}
-            />
-          ) : null}
-          <div className="relative flex items-center gap-3 px-3.5 py-2.5">
-            {primaryRunning ? (
-              <CircleNotch
-                size={16}
-                className="shrink-0 animate-spin text-[var(--color-accent)]"
-              />
-            ) : primaryQueued ? (
-              <DownloadSimple
-                size={16}
-                className="shrink-0 text-[var(--color-muted)]"
-              />
-            ) : primaryDone ? (
-              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[13px] text-[var(--color-success)]">
-                ✓
-              </span>
-            ) : (
-              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[13px] font-semibold text-[var(--color-danger)]">
-                !
-              </span>
-            )}
-
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="truncate text-[13px] font-medium text-[var(--color-fg)]">
-                  {primaryRunning
-                    ? primaryRunning.displayName
-                    : primaryQueued
-                      ? primaryQueued.displayName
-                      : primaryDone
-                        ? primaryDone.displayName
-                        : (primaryError?.displayName ?? "Download")}
-                </span>
-                <span className="text-[11px] text-[var(--color-muted)]">
-                  {primaryRunning
-                    ? waitingCount > 0
-                      ? `Downloading · ${waitingCount} waiting`
-                      : "Downloading"
-                    : primaryQueued
-                      ? waitingCount > 1
-                        ? `Queued · +${waitingCount - 1} more`
-                        : "Queued"
-                      : primaryDone
-                        ? "Ready"
-                        : /cancel/i.test(
-                              primaryError?.error ??
-                                primaryError?.message ??
-                                "",
-                            )
-                          ? "Cancelled"
-                          : "Failed"}
-                </span>
-              </div>
-              {primaryRunning && downloadDetail ? (
-                <p className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-[var(--color-faint)]">
-                  {downloadDetail}
-                </p>
-              ) : primaryError?.error && !primaryRunning && !primaryQueued ? (
-                <p className="mt-0.5 truncate text-[11px] text-[var(--color-muted)]">
-                  {primaryError.error}
-                </p>
-              ) : null}
-            </div>
-
-            {primaryRunning && downloadPct != null ? (
-              <span className="shrink-0 font-mono text-[13px] font-semibold tabular-nums text-[var(--color-accent)]">
-                {downloadPct}%
-              </span>
-            ) : null}
-
-            {(primaryDone || primaryError) &&
-            !primaryRunning &&
-            !primaryQueued ? (
-              <button
-                type="button"
-                className="shrink-0 rounded-md p-1 text-[var(--color-faint)] hover:bg-white/5 hover:text-[var(--color-fg)]"
-                title="Dismiss"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const j = primaryDone ?? primaryError;
-                  if (j) jobsApi.dismissJob(j.id);
-                }}
-              >
-                <X size={14} />
-              </button>
-            ) : (
-              <CaretRight
-                size={14}
-                className="shrink-0 text-[var(--color-faint)]"
-              />
-            )}
-          </div>
-        </button>
-      ) : null}
-
       <div className="flex min-h-0 flex-1 overflow-hidden p-3 pt-3">
         {/* —— Left nav —— */}
         <AnimatePresence initial={false}>
-        {!navCollapsed ? (
-        <motion.div
-          key="studio-nav"
-          initial={
-            reduceMotion
-              ? false
-              : { width: 0, opacity: 0, x: -28, marginRight: 0 }
-          }
-          animate={{
-            width: STUDIO_NAV_WIDTH,
-            opacity: 1,
-            x: 0,
-            marginRight: 12,
-          }}
-          exit={
-            reduceMotion
-              ? { width: 0, opacity: 0, marginRight: 0 }
-              : { width: 0, opacity: 0, x: -28, marginRight: 0 }
-          }
-          transition={
-            reduceMotion ? { duration: 0.01 } : studioRailTransition
-          }
-          className="flex min-h-0 shrink-0 flex-col overflow-hidden"
-        >
-        <aside className="flex h-full min-h-0 w-[220px] flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
-          <div className="mb-6 flex items-center gap-2 px-1">
-            <img
-              src="/logo.svg"
-              alt=""
-              width={32}
-              height={32}
-              className="h-8 w-8 shrink-0 rounded-full shadow-[0_0_0_1px_var(--color-border)]"
-              draggable={false}
-            />
-            <span className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-[var(--color-fg)]">
-              Sonora
-            </span>
-            <button
-              type="button"
-              onClick={() => onNavCollapsedChange(true)}
-              title="Hide sidebar"
-              aria-label="Hide sidebar"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-[var(--color-faint)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)]"
+          {!navCollapsed ? (
+            <motion.div
+              key="studio-nav"
+              initial={
+                reduceMotion
+                  ? false
+                  : { width: 0, opacity: 0, x: -28, marginRight: 0 }
+              }
+              animate={{
+                width: STUDIO_NAV_WIDTH,
+                opacity: 1,
+                x: 0,
+                marginRight: 12,
+              }}
+              exit={
+                reduceMotion
+                  ? { width: 0, opacity: 0, marginRight: 0 }
+                  : { width: 0, opacity: 0, x: -28, marginRight: 0 }
+              }
+              transition={
+                reduceMotion ? { duration: 0.01 } : studioRailTransition
+              }
+              className="flex min-h-0 shrink-0 flex-col overflow-hidden"
             >
-              <SidebarSimple size={16} weight="bold" />
-            </button>
-          </div>
-
-          <nav className="flex flex-col gap-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="nav-pill"
-                  data-active={item.active ? "true" : "false"}
-                  disabled={item.disabled}
-                  onClick={item.onClick}
-                  title={item.disabled ? "Coming soon" : undefined}
-                >
-                  <Icon size={18} weight={item.active ? "fill" : "regular"} />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="mt-auto space-y-3 pt-6">
-            {ttsWorkspace ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (busy) return;
-                  setManagerOpen(true);
-                }}
-                disabled={busy}
-                className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:pointer-events-none disabled:opacity-50"
-                title={busy ? "Wait for generation to finish" : "Change model"}
-              >
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] font-semibold tracking-tight text-[var(--color-fg)]">
-                      {activeInfo?.display_name ?? "No engine"}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--color-faint)]">
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1",
-                          activeInfo?.loaded
-                            ? "text-[var(--color-success)]"
-                            : "text-[var(--color-muted)]",
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            switchingTo
-                              ? "animate-pulse bg-[var(--color-accent)]"
-                              : activeInfo?.loaded
-                                ? "bg-[var(--color-success)]"
-                                : "bg-[var(--color-faint)]",
-                          )}
-                        />
-                        {switchingTo
-                          ? "Switching…"
-                          : activeInfo?.loaded
-                            ? "Loaded"
-                            : activeInfo
-                              ? "Ready"
-                              : "None"}
-                      </span>
-                      <span className="opacity-40">·</span>
-                      <span>
-                        {device?.toLowerCase().includes("cuda")
-                          ? "GPU"
-                          : device?.toLowerCase().includes("cpu")
-                            ? "CPU"
-                            : device?.toLowerCase().includes("mps")
-                              ? "Apple GPU"
-                              : "Local"}
-                      </span>
-                      {activeInfo?.sample_rate ? (
-                        <>
-                          <span className="opacity-40">·</span>
-                          <span>
-                            {(activeInfo.sample_rate / 1000).toFixed(
-                              activeInfo.sample_rate % 1000 === 0 ? 0 : 1,
-                            )}
-                            kHz
-                          </span>
-                        </>
-                      ) : null}
-                    </div>
-                    {activeInfo?.description ? (
-                      <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-[var(--color-faint)]">
-                        {activeInfo.description}
-                      </p>
-                    ) : null}
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {activeInfo?.supports_voice_cloning ? (
-                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
-                          Clone
-                        </span>
-                      ) : null}
-                      {activeInfo && activeInfo.languages.length > 0 ? (
-                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
-                          {activeEngine === "omnivoice"
-                            ? "600+ lang"
-                            : `${activeInfo.languages.length} lang${
-                                activeInfo.languages.length === 1 ? "" : "s"
-                              }`}
-                        </span>
-                      ) : null}
-                      {activeInfo?.license ? (
-                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
-                          {activeInfo.license}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <CaretRight
-                    size={14}
-                    className="mt-0.5 shrink-0 text-[var(--color-faint)] transition-colors group-hover:text-[var(--color-fg)]"
+              <aside className="flex h-full min-h-0 w-[220px] flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+                <div className="mb-6 flex items-center gap-2 px-1">
+                  <img
+                    src="/logo.svg"
+                    alt=""
+                    width={32}
+                    height={32}
+                    className="h-8 w-8 shrink-0 rounded-full shadow-[0_0_0_1px_var(--color-border)]"
+                    draggable={false}
                   />
+                  <span className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-[var(--color-fg)]">
+                    Sonora
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavCollapsedChange(true)}
+                    title="Hide sidebar"
+                    aria-label="Hide sidebar"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-[var(--color-faint)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)]"
+                  >
+                    <SidebarSimple size={16} weight="bold" />
+                  </button>
                 </div>
-              </button>
-            ) : null}
 
-            {mode === "stt" || mode === "dictation" ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (sttBusy) return;
-                  void refreshAsr();
-                  setAsrManagerOpen(true);
-                }}
-                disabled={sttBusy}
-                className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:pointer-events-none disabled:opacity-50"
-                title={
-                  sttBusy
-                    ? "Wait for transcription to finish"
-                    : "Change STT model"
-                }
-              >
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] font-semibold tracking-tight text-[var(--color-fg)]">
-                      {asrInfo?.display_name ?? "No STT model"}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--color-faint)]">
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1",
-                          asrInfo?.loaded
-                            ? "text-[var(--color-success)]"
-                            : asrInfo?.downloaded
-                              ? "text-[var(--color-muted)]"
-                              : "text-[var(--color-faint)]",
-                        )}
+                <nav className="flex flex-col gap-1">
+                  {navItems.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="nav-pill"
+                        data-active={item.active ? "true" : "false"}
+                        disabled={item.disabled}
+                        onClick={item.onClick}
+                        title={item.disabled ? "Coming soon" : undefined}
                       >
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            asrSwitchingTo
-                              ? "animate-pulse bg-[var(--color-accent)]"
-                              : asrInfo?.loaded
-                                ? "bg-[var(--color-success)]"
-                                : asrInfo?.downloaded
-                                  ? "bg-[var(--color-faint)]"
-                                  : "bg-[var(--color-faint)]/50",
-                          )}
+                        <Icon
+                          size={18}
+                          weight={item.active ? "fill" : "regular"}
                         />
-                        {asrSwitchingTo
-                          ? "Switching…"
-                          : asrInfo?.loaded
-                            ? "Loaded"
-                            : asrInfo?.downloaded
-                              ? "Ready"
-                              : asrInfo
-                                ? "Download"
-                                : "None"}
-                      </span>
-                      <span className="opacity-40">·</span>
-                      <span>
-                        {device?.toLowerCase().includes("cuda")
-                          ? "GPU"
-                          : device?.toLowerCase().includes("cpu")
-                            ? "CPU"
-                            : device?.toLowerCase().includes("mps")
-                              ? "Apple GPU"
-                              : "Local"}
-                      </span>
-                      <span className="opacity-40">·</span>
-                      <span>16 kHz</span>
-                    </div>
-                    {asrInfo?.description ? (
-                      <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-[var(--color-faint)]">
-                        {asrInfo.description}
-                        {asrInfo.size ? ` ${asrInfo.size}` : ""}
-                      </p>
-                    ) : null}
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {asrInfo?.tier ? (
-                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
-                          {ASR_TIER_LABEL[asrInfo.tier] ?? asrInfo.tier}
-                        </span>
-                      ) : null}
-                      {asrInfo && asrInfo.languages.length > 0 ? (
-                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
-                          {asrInfo.languages.length} lang
-                          {asrInfo.languages.length === 1 ? "" : "s"}
-                        </span>
-                      ) : null}
-                      {asrInfo?.license ? (
-                        <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
-                          {asrInfo.license}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <CaretRight
-                    size={14}
-                    className="mt-0.5 shrink-0 text-[var(--color-faint)] transition-colors group-hover:text-[var(--color-fg)]"
-                  />
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div className="mt-auto space-y-3 pt-6">
+                  {ttsWorkspace ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (busy) return;
+                        setManagerOpen(true);
+                      }}
+                      disabled={busy}
+                      className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:pointer-events-none disabled:opacity-50"
+                      title={
+                        busy ? "Wait for generation to finish" : "Change model"
+                      }
+                    >
+                      <div className="flex items-start gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-semibold tracking-tight text-[var(--color-fg)]">
+                            {activeInfo?.display_name ?? "No engine"}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--color-faint)]">
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1",
+                                activeInfo?.loaded
+                                  ? "text-[var(--color-success)]"
+                                  : "text-[var(--color-muted)]",
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  "h-1.5 w-1.5 rounded-full",
+                                  switchingTo
+                                    ? "animate-pulse bg-[var(--color-accent)]"
+                                    : activeInfo?.loaded
+                                      ? "bg-[var(--color-success)]"
+                                      : "bg-[var(--color-faint)]",
+                                )}
+                              />
+                              {switchingTo
+                                ? "Switching…"
+                                : activeInfo?.loaded
+                                  ? "Loaded"
+                                  : activeInfo
+                                    ? "Ready"
+                                    : "None"}
+                            </span>
+                            <span className="opacity-40">·</span>
+                            <span>
+                              {device?.toLowerCase().includes("cuda")
+                                ? "GPU"
+                                : device?.toLowerCase().includes("cpu")
+                                  ? "CPU"
+                                  : device?.toLowerCase().includes("mps")
+                                    ? "Apple GPU"
+                                    : "Local"}
+                            </span>
+                            {activeInfo?.sample_rate ? (
+                              <>
+                                <span className="opacity-40">·</span>
+                                <span>
+                                  {(activeInfo.sample_rate / 1000).toFixed(
+                                    activeInfo.sample_rate % 1000 === 0 ? 0 : 1,
+                                  )}
+                                  kHz
+                                </span>
+                              </>
+                            ) : null}
+                          </div>
+                          {activeInfo?.description ? (
+                            <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-[var(--color-faint)]">
+                              {activeInfo.description}
+                            </p>
+                          ) : null}
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {activeInfo?.supports_voice_cloning ? (
+                              <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                                Clone
+                              </span>
+                            ) : null}
+                            {activeInfo && activeInfo.languages.length > 0 ? (
+                              <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                                {activeEngine === "omnivoice"
+                                  ? "600+ lang"
+                                  : `${activeInfo.languages.length} lang${
+                                      activeInfo.languages.length === 1
+                                        ? ""
+                                        : "s"
+                                    }`}
+                              </span>
+                            ) : null}
+                            {activeInfo?.license ? (
+                              <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                                {activeInfo.license}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <CaretRight
+                          size={14}
+                          className="mt-0.5 shrink-0 text-[var(--color-faint)] transition-colors group-hover:text-[var(--color-fg)]"
+                        />
+                      </div>
+                    </button>
+                  ) : null}
+
+                  {mode === "stt" || mode === "dictation" ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (sttBusy) return;
+                        void refreshAsr();
+                        setAsrManagerOpen(true);
+                      }}
+                      disabled={sttBusy}
+                      className="group w-full rounded-[14px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3 py-3 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] disabled:pointer-events-none disabled:opacity-50"
+                      title={
+                        sttBusy
+                          ? "Wait for transcription to finish"
+                          : "Change STT model"
+                      }
+                    >
+                      <div className="flex items-start gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-semibold tracking-tight text-[var(--color-fg)]">
+                            {asrInfo?.display_name ?? "No STT model"}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--color-faint)]">
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1",
+                                asrInfo?.loaded
+                                  ? "text-[var(--color-success)]"
+                                  : asrInfo?.downloaded
+                                    ? "text-[var(--color-muted)]"
+                                    : "text-[var(--color-faint)]",
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  "h-1.5 w-1.5 rounded-full",
+                                  asrSwitchingTo
+                                    ? "animate-pulse bg-[var(--color-accent)]"
+                                    : asrInfo?.loaded
+                                      ? "bg-[var(--color-success)]"
+                                      : asrInfo?.downloaded
+                                        ? "bg-[var(--color-faint)]"
+                                        : "bg-[var(--color-faint)]/50",
+                                )}
+                              />
+                              {asrSwitchingTo
+                                ? "Switching…"
+                                : asrInfo?.loaded
+                                  ? "Loaded"
+                                  : asrInfo?.downloaded
+                                    ? "Ready"
+                                    : asrInfo
+                                      ? "Download"
+                                      : "None"}
+                            </span>
+                            <span className="opacity-40">·</span>
+                            <span>
+                              {device?.toLowerCase().includes("cuda")
+                                ? "GPU"
+                                : device?.toLowerCase().includes("cpu")
+                                  ? "CPU"
+                                  : device?.toLowerCase().includes("mps")
+                                    ? "Apple GPU"
+                                    : "Local"}
+                            </span>
+                            <span className="opacity-40">·</span>
+                            <span>16 kHz</span>
+                          </div>
+                          {asrInfo?.description ? (
+                            <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-[var(--color-faint)]">
+                              {asrInfo.description}
+                              {asrInfo.size ? ` ${asrInfo.size}` : ""}
+                            </p>
+                          ) : null}
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {asrInfo?.tier ? (
+                              <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                                {ASR_TIER_LABEL[asrInfo.tier] ?? asrInfo.tier}
+                              </span>
+                            ) : null}
+                            {asrInfo && asrInfo.languages.length > 0 ? (
+                              <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                                {asrInfo.languages.length} lang
+                                {asrInfo.languages.length === 1 ? "" : "s"}
+                              </span>
+                            ) : null}
+                            {asrInfo?.license ? (
+                              <span className="rounded-full bg-[var(--color-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--color-muted)]">
+                                {asrInfo.license}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <CaretRight
+                          size={14}
+                          className="mt-0.5 shrink-0 text-[var(--color-faint)] transition-colors group-hover:text-[var(--color-fg)]"
+                        />
+                      </div>
+                    </button>
+                  ) : null}
                 </div>
-              </button>
-            ) : null}
-          </div>
-        </aside>
-        </motion.div>
-        ) : null}
+              </aside>
+            </motion.div>
+          ) : null}
         </AnimatePresence>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <AnimatePresence mode="wait" initial={false}>
-        {mode === "stt" ? (
-          <SttScreen
-            key="stt"
-            client={client}
-            pendingTake={sttPendingTake}
-            onConsumePendingTake={() => setSttPendingTake(null)}
-            onOpenAsrManager={() => {
-              void refreshAsr();
-              setAsrManagerOpen(true);
-            }}
-            asrEpoch={asrEpoch}
-            onBusyChange={setSttBusy}
-            onToast={(t) => pushToast(t)}
-          />
-        ) : mode === "dictation" ? (
-          <DictationScreen
-            key="dictation"
-            asrModels={asrEngines.map((e) => ({
-              name: e.name,
-              display_name: e.display_name,
-              downloaded: e.downloaded,
-            }))}
-            asrLanguages={asrInfo?.languages ?? []}
-          />
-        ) : mode === "settings" ? (
-          <SettingsScreen key="settings" backendUrl={backendUrl} />
-        ) : (
-          <StudioFade
-            key="tts-workspace"
-            id="tts-workspace"
-            className="flex min-h-0 min-w-0 flex-1 flex-col gap-3"
-          >
-            <header className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-xl)] bg-[var(--color-surface)] px-5 py-3.5">
-              <div className="min-w-0">
-                <h1 className="text-[16px] font-semibold tracking-tight text-[var(--color-fg)]">
-                  Text to speech
-                </h1>
-                <p className="mt-0.5 text-[12px] text-[var(--color-muted)]">
-                  {mode === "player"
-                    ? "Replay and export your recent takes."
-                    : mode === "voices"
-                      ? "Manage and pick voices for generation."
-                      : "Write a script, pick a voice, and generate."}
-                </p>
-              </div>
-              <div
-                role="tablist"
-                aria-label="Text to speech tools"
-                className="relative flex w-full max-w-[360px] flex-row items-stretch rounded-[12px] bg-[var(--color-inset)] p-1 sm:w-auto sm:min-w-[320px]"
+          <AnimatePresence mode="wait" initial={false}>
+            {mode === "stt" ? (
+              <SttScreen
+                key="stt"
+                client={client}
+                pendingTake={sttPendingTake}
+                onConsumePendingTake={() => setSttPendingTake(null)}
+                onOpenAsrManager={() => {
+                  void refreshAsr();
+                  setAsrManagerOpen(true);
+                }}
+                asrEpoch={asrEpoch}
+                onBusyChange={setSttBusy}
+                onToast={(t) => pushToast(t)}
+              />
+            ) : mode === "dictation" ? (
+              <DictationScreen
+                key="dictation"
+                asrModels={asrEngines.map((e) => ({
+                  name: e.name,
+                  display_name: e.display_name,
+                  downloaded: e.downloaded,
+                }))}
+                asrLanguages={asrInfo?.languages ?? []}
+              />
+            ) : mode === "settings" ? (
+              <SettingsScreen key="settings" backendUrl={backendUrl} />
+            ) : (
+              <StudioFade
+                key="tts-workspace"
+                id="tts-workspace"
+                className="flex min-h-0 min-w-0 flex-1 flex-col gap-3"
               >
-                <div
-                  aria-hidden
-                  className="pointer-events-none absolute top-1 bottom-1 rounded-[9px] bg-[var(--color-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-[left] duration-200 ease-out"
-                  style={{
-                    left: `calc(0.25rem + ${Math.max(0, ttsTabIdx)} * ((100% - 0.5rem) / 3))`,
-                    width: "calc((100% - 0.5rem) / 3)",
-                  }}
-                />
-                {TTS_TABS.map(({ id, label, icon: Icon }) => {
-                  const active = mode === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setMode(id)}
-                      className={cn(
-                        "relative z-[1] flex min-w-0 flex-1 flex-row items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-2 text-[12px] font-medium transition-colors",
-                        active
-                          ? "text-[var(--color-fg)]"
-                          : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
-                      )}
-                    >
-                      <Icon size={14} weight={active ? "fill" : "regular"} />
-                      <span>{label}</span>
-                      {id === "player" && takes.length > 0 ? (
-                        <span
+                <header className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-xl)] bg-[var(--color-surface)] px-5 py-3.5">
+                  <div className="min-w-0">
+                    <h1 className="text-[16px] font-semibold tracking-tight text-[var(--color-fg)]">
+                      Text to speech
+                    </h1>
+                    <p className="mt-0.5 text-[12px] text-[var(--color-muted)]">
+                      {mode === "player"
+                        ? "Replay and export your recent takes."
+                        : mode === "voices"
+                          ? "Manage and pick voices for generation."
+                          : "Write a script, pick a voice, and generate."}
+                    </p>
+                  </div>
+                  <div
+                    role="tablist"
+                    aria-label="Text to speech tools"
+                    className="relative flex w-full max-w-[360px] flex-row items-stretch rounded-[12px] bg-[var(--color-inset)] p-1 sm:w-auto sm:min-w-[320px]"
+                  >
+                    <div
+                      aria-hidden
+                      className="pointer-events-none absolute top-1 bottom-1 rounded-[9px] bg-[var(--color-surface)] shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-[left] duration-200 ease-out"
+                      style={{
+                        left: `calc(0.25rem + ${Math.max(0, ttsTabIdx)} * ((100% - 0.5rem) / 3))`,
+                        width: "calc((100% - 0.5rem) / 3)",
+                      }}
+                    />
+                    {TTS_TABS.map(({ id, label, icon: Icon }) => {
+                      const active = mode === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setMode(id)}
                           className={cn(
-                            "ml-0.5 rounded-full px-1.5 py-px font-mono text-[10px] tabular-nums",
+                            "relative z-[1] flex min-w-0 flex-1 flex-row items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-2 text-[12px] font-medium transition-colors",
                             active
-                              ? "bg-[var(--color-inset)] text-[var(--color-muted)]"
-                              : "bg-[var(--color-surface)] text-[var(--color-faint)]",
+                              ? "text-[var(--color-fg)]"
+                              : "text-[var(--color-muted)] hover:text-[var(--color-fg)]",
                           )}
                         >
-                          {takes.length}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            </header>
-
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* —— Center editor —— */}
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
-          <AnimatePresence mode="wait" initial={false}>
-          {mode === "tts" ? (
-            <StudioFade
-              key="generate"
-              id="generate"
-              className="flex min-h-0 flex-1 flex-col"
-            >
-              <textarea
-                value={text}
-                onChange={(e) => {
-                  if (busy) return;
-                  setText(e.target.value);
-                }}
-                readOnly={busy}
-                disabled={busy}
-                spellCheck={false}
-                aria-busy={busy}
-                dir={ttsSpeech.dir}
-                lang={ttsSpeech.lang}
-                className={cn(
-                  "min-h-0 flex-1 resize-none bg-transparent p-2 text-[15px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] select-text",
-                  ttsSpeech.className,
-                  busy && "cursor-not-allowed opacity-60",
-                )}
-                style={{
-                  userSelect: "text",
-                  WebkitUserSelect: "text",
-                  unicodeBidi: "plaintext",
-                }}
-                placeholder="Type or paste your script…"
-              />
-
-              {error ? (
-                <div className="mb-3 rounded-[12px] border border-[var(--color-danger)]/30 bg-[var(--color-danger)]/10 px-3 py-2 text-[12px] text-[var(--color-danger)] select-text">
-                  {error}
-                </div>
-              ) : null}
-
-              <GenerateDock
-                chars={chars}
-                words={words}
-                estSec={est}
-                busy={busy}
-                genElapsedSec={genElapsedSec}
-                canGenerate={Boolean(
-                  voiceId && text.trim() && !switchingTo && !busy,
-                )}
-                sampleScripts={SAMPLE_SCRIPTS}
-                matchedSample={matchedSample}
-                sampleOpen={sampleOpen}
-                onSampleOpenChange={(open) => {
-                  if (busy && open) return;
-                  setSampleOpen(open);
-                }}
-                onApplySample={applySample}
-                onGenerate={() => void generate()}
-                onCancel={cancelGenerate}
-                meta={meta}
-              />
-            </StudioFade>
-          ) : mode === "player" ? (
-            <StudioFade
-              key="player"
-              id="player"
-              className="flex min-h-0 flex-1 flex-col"
-            >
-            <PlayerScreen
-              take={playerTake}
-              hasTakes={takes.length > 0}
-              canPrev={canPrev}
-              canNext={canNext}
-              player={playerRef.current}
-              playback={playerUi}
-              repeatMode={repeatMode}
-              autoplayNext={autoplayNext}
-              onTogglePlay={() => void togglePlay()}
-              onSeek={(t) => playerRef.current.seek(t)}
-              onPrev={() => void skipPlayerTake(-1)}
-              onNext={() => void skipPlayerTake(1)}
-              onCycleRepeat={cycleRepeat}
-              onToggleAutoplay={toggleAutoplay}
-              onVolume={(v) => playerRef.current.setVolume(v)}
-              onToggleMute={() => playerRef.current.toggleMute()}
-              onSave={() => {
-                if (!playerTake) return;
-                void downloadTakeById(playerTake.id);
-              }}
-              onGoGenerate={() => setMode("tts")}
-              onTranscribe={
-                playerTake && !playerTake.id.startsWith("session-")
-                  ? () => {
-                      setSttPendingTake({
-                        cacheHash: playerTake.id,
-                        label:
-                          playerTake.name || playerTake.voiceName || "Take",
-                      });
-                      setMode("stt");
-                    }
-                  : undefined
-              }
-            />
-            </StudioFade>
-          ) : mode === "voices" ? (
-            <StudioFade
-              key="voices"
-              id="voices"
-              className="flex min-h-0 flex-1 flex-col"
-            >
-            <VoicesManagerScreen
-              client={client}
-              voices={voices}
-              engines={engines}
-              activeEngine={activeEngine}
-              switchingTo={switchingTo}
-              onRefresh={async () => {
-                await softRefresh();
-              }}
-              onUseVoice={async (id, switchToEngine) => {
-                if (busyRef.current) {
-                  pushToast({
-                    title: "Generation in progress",
-                    body: "Wait for the current run to finish before changing voice.",
-                    tone: "info",
-                  });
-                  return;
-                }
-                // Switch first so the voice filter includes this id before we select it.
-                if (switchToEngine && switchToEngine !== activeEngine) {
-                  await switchEngine(switchToEngine);
-                }
-                setVoiceId(id);
-                setMode("tts");
-                pushToast({
-                  title: "Voice selected",
-                  body: switchToEngine
-                    ? "Switched engine and selected voice."
-                    : "Ready to generate.",
-                  tone: "success",
-                });
-              }}
-              onToast={(t) => pushToast(t)}
-            />
-            </StudioFade>
-          ) : null}
-          </AnimatePresence>
-        </section>
-
-        {/* —— Right: voice library (Generate) or takes (Recents) —— */}
-        <AnimatePresence initial={false}>
-        {mode !== "voices" ? (
-        <motion.div
-          key="tts-rail"
-          initial={
-            reduceMotion
-              ? false
-              : { width: 0, opacity: 0, x: 28, marginLeft: 0 }
-          }
-          animate={{
-            width: TTS_RAIL_WIDTH,
-            opacity: 1,
-            x: 0,
-            marginLeft: 12,
-          }}
-          exit={
-            reduceMotion
-              ? { width: 0, opacity: 0, marginLeft: 0 }
-              : { width: 0, opacity: 0, x: 28, marginLeft: 0 }
-          }
-          transition={
-            reduceMotion
-              ? { duration: 0.01 }
-              : studioRailTransition
-          }
-          className="flex min-h-0 shrink-0 flex-col overflow-hidden"
-        >
-        <div className="flex h-full min-h-0 w-[300px] flex-col gap-3">
-        <aside className="flex min-h-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
-          {mode === "player" ? (
-            <RecentTakesPanel
-              takes={takes}
-              selectedId={playerTakeId}
-              playingId={playerUi.playing ? loadedTakeId : null}
-              onPlayTake={(id) => void playTakeFromList(id)}
-              onDownload={(id) => void downloadTakeById(id)}
-              onDelete={requestDeleteTake}
-              onGoGenerate={() => setMode("tts")}
-            />
-          ) : (
-            <>
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div className="text-[13px] font-medium text-[var(--color-fg)]">
-              Voice library
-            </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setMode("voices")}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)] disabled:opacity-40"
-              title="Manage custom voices"
-            >
-              <MagicWand size={12} />
-              Manage
-            </button>
-          </div>
-
-          <StudioStagger
-            className={cn(
-              "min-h-0 flex-1 space-y-1 overflow-auto pr-0.5",
-              busy && "pointer-events-none opacity-50",
-            )}
-          >
-            {displayedVoices.length === 0 ? (
-              <p className="px-1 text-[12px] text-[var(--color-faint)]">
-                No voices for this engine. Open Engines to install or download.
-              </p>
-            ) : (
-              displayedVoices.map((v) => {
-                const on = v.id === voiceId;
-                const canPreview = voiceHasSampleAudio(v);
-                const previewing = voicePreviewId === v.id;
-                const previewBusy = voicePreviewBusy === v.id;
-                return (
-                  <StudioStaggerItem
-                    key={v.id}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-[14px] px-2 py-2 transition-colors",
-                      on
-                        ? "bg-[var(--color-surface-2)]"
-                        : "hover:bg-[var(--color-surface-2)]/60",
-                    )}
-                  >
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        if (busy) return;
-                        setError(null);
-                        setVoiceId(v.id);
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <VoiceAvatar voice={v} apiBase={client.api} size={44} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-medium text-[var(--color-fg)]">
-                          {v.name}
-                        </span>
-                        <span className="block truncate text-[11px] text-[var(--color-faint)]">
-                          {[v.gender, v.language].filter(Boolean).join(" · ") ||
-                            "Voice"}
-                        </span>
-                      </span>
-                    </button>
-                    {canPreview ? (
-                      <button
-                        type="button"
-                        title={previewing ? "Pause preview" : "Preview sample"}
-                        disabled={previewBusy || busy}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (busy) return;
-                          void toggleVoicePreview(v);
-                        }}
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)] disabled:opacity-40"
-                      >
-                        {previewBusy ? (
-                          <CircleNotch size={14} className="animate-spin" />
-                        ) : previewing ? (
-                          <Pause size={14} weight="fill" />
-                        ) : (
-                          <Play size={14} weight="fill" />
-                        )}
-                      </button>
-                    ) : null}
-                  </StudioStaggerItem>
-                );
-              })
-            )}
-          </StudioStagger>
-
-          <div
-            className={cn(
-              "mt-3 max-h-[42%] space-y-3 overflow-y-auto border-t border-[var(--color-border)] px-2.5 py-3",
-              busy && "pointer-events-none opacity-50",
-            )}
-            aria-disabled={busy}
-          >
-            {/* Language — Kokoro filters voices; Chatterbox/Qwen set synth language_id */}
-            {filterByLang && filterLanguages.length > 0 ? (
-              <label className="block">
-                <span className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
-                  Language
-                </span>
-                <Select
-                  value={langFilter}
-                  disabled={busy}
-                  shape="pill"
-                  size="md"
-                  onChange={setLangFilter}
-                  options={[
-                    { value: "all", label: "All languages" },
-                    ...filterLanguages.map((l) => ({
-                      value: l.code,
-                      label: l.label || l.code,
-                    })),
-                  ]}
-                />
-              </label>
-            ) : null}
-
-            {synthLang && (activeInfo?.languages.length ?? 0) > 0 ? (
-              <label className="block">
-                <span className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
-                  Speech language
-                </span>
-                <Select
-                  value={synthLanguage}
-                  disabled={busy}
-                  shape="pill"
-                  size="md"
-                  onChange={setSynthLanguage}
-                  options={[
-                    {
-                      value: "",
-                      label:
-                        activeEngine === "omnivoice"
-                          ? "Auto (600+ languages)"
-                          : "Auto",
-                    },
-                    ...(activeInfo?.languages.map((l) => ({
-                      value: l.code,
-                      label: l.label || l.name || l.code,
-                    })) ?? []),
-                  ]}
-                />
-              </label>
-            ) : null}
-
-            {showCfg ? (
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                  <span className="text-[var(--color-faint)]">
-                    {cfgHints.label}
-                  </span>
-                  <span className="font-mono text-[var(--color-muted)]">
-                    {cfg.toFixed(cfgHints.precision)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  className="slider"
-                  min={cfgHints.min}
-                  max={cfgHints.max}
-                  step={cfgHints.step}
-                  value={cfg}
-                  disabled={busy}
-                  onChange={(e) => setCfg(Number(e.target.value))}
-                />
-                {cfgHints.hint ? (
-                  <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
-                    {cfgHints.hint}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-
-            {isChatterbox ? (
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                  <span className="text-[var(--color-faint)]">Exaggeration</span>
-                  <span className="font-mono text-[var(--color-muted)]">
-                    {exaggeration.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  className="slider"
-                  min={0}
-                  max={2}
-                  step={0.05}
-                  value={exaggeration}
-                  disabled={busy}
-                  onChange={(e) => setExaggeration(Number(e.target.value))}
-                />
-                <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
-                  Voice expressiveness — higher is more dramatic.
-                </p>
-              </div>
-            ) : null}
-
-            {isKokoro ? (
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                  <span className="text-[var(--color-faint)]">Speed</span>
-                  <span className="font-mono text-[var(--color-muted)]">
-                    {kokoroSpeed.toFixed(2)}×
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  className="slider"
-                  min={0.5}
-                  max={2}
-                  step={0.05}
-                  value={kokoroSpeed}
-                  disabled={busy}
-                  onChange={(e) => setKokoroSpeed(Number(e.target.value))}
-                />
-              </div>
-            ) : null}
-
-            {isVoxcpm ? (
-              <div>
-                <div className="mb-1.5 text-[11px] text-[var(--color-faint)]">
-                  Quality
-                </div>
-                <div className="flex gap-1">
-                  {(["fast", "balanced", "high"] as const).map((q) => (
-                    <button
-                      key={q}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        if (busy) return;
-                        setQuality(q);
-                        try {
-                          localStorage.setItem("vs.voxcpm.quality", q);
-                        } catch {
-                          /* ignore */
-                        }
-                      }}
-                      className={cn(
-                        "flex-1 rounded-full border px-2 py-1.5 text-[11px] font-medium capitalize transition-colors disabled:pointer-events-none disabled:opacity-40",
-                        quality === q
-                          ? "border-[var(--color-accent)]/50 bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
-                          : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-fg)]",
-                      )}
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
-                  Steps: Fast 5 · Balanced 10 · High 25
-                </p>
-              </div>
-            ) : null}
-
-            {isQwen ? (
-              <div className="space-y-2.5">
-                <div className="text-[11px] font-medium text-[var(--color-muted)]">
-                  Advanced generation
-                </div>
-                {(
-                  [
-                    {
-                      key: "temperature" as const,
-                      label: "Temperature",
-                      min: 0.1,
-                      max: 2,
-                      step: 0.05,
-                    },
-                    {
-                      key: "topP" as const,
-                      label: "Top P",
-                      min: 0,
-                      max: 1,
-                      step: 0.05,
-                    },
-                    {
-                      key: "topK" as const,
-                      label: "Top K",
-                      min: 0,
-                      max: 100,
-                      step: 1,
-                    },
-                    {
-                      key: "repetitionPenalty" as const,
-                      label: "Repetition",
-                      min: 1,
-                      max: 2,
-                      step: 0.05,
-                    },
-                  ] as const
-                ).map((row) => (
-                  <div key={row.key}>
-                    <div className="mb-1 flex items-center justify-between text-[11px]">
-                      <span className="text-[var(--color-faint)]">
-                        {row.label}
-                      </span>
-                      <span className="font-mono text-[var(--color-muted)]">
-                        {qwenParams[row.key].toFixed(
-                          row.key === "topK" ? 0 : 2,
-                        )}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      className="slider"
-                      min={row.min}
-                      max={row.max}
-                      step={row.step}
-                      value={qwenParams[row.key]}
-                      disabled={busy}
-                      onChange={(e) =>
-                        setQwenParams((p) => ({
-                          ...p,
-                          [row.key]: Number(e.target.value),
-                        }))
-                      }
-                    />
+                          <Icon
+                            size={14}
+                            weight={active ? "fill" : "regular"}
+                          />
+                          <span>{label}</span>
+                          {id === "player" && takes.length > 0 ? (
+                            <span
+                              className={cn(
+                                "ml-0.5 rounded-full px-1.5 py-px font-mono text-[10px] tabular-nums",
+                                active
+                                  ? "bg-[var(--color-inset)] text-[var(--color-muted)]"
+                                  : "bg-[var(--color-surface)] text-[var(--color-faint)]",
+                              )}
+                            >
+                              {takes.length}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                   </div>
-                ))}
-              </div>
-            ) : null}
+                </header>
 
-            {!showCfg &&
-            !isChatterbox &&
-            !isKokoro &&
-            !isVoxcpm &&
-            !isQwen &&
-            !filterByLang &&
-            !synthLang ? (
-              <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">
-                This engine has no extra knobs — pick a voice and generate.
-              </p>
-            ) : null}
-          </div>
-            </>
-          )}
-        </aside>
+                <div className="flex min-h-0 flex-1 overflow-hidden">
+                  {/* —— Center editor —— */}
+                  <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+                    <AnimatePresence mode="wait" initial={false}>
+                      {mode === "tts" ? (
+                        <StudioFade
+                          key="generate"
+                          id="generate"
+                          className="flex min-h-0 flex-1 flex-col"
+                        >
+                          <textarea
+                            value={text}
+                            onChange={(e) => {
+                              if (busy) return;
+                              setText(e.target.value);
+                            }}
+                            readOnly={busy}
+                            disabled={busy}
+                            spellCheck={false}
+                            aria-busy={busy}
+                            dir={ttsSpeech.dir}
+                            lang={ttsSpeech.lang}
+                            className={cn(
+                              "min-h-0 flex-1 resize-none bg-transparent p-2 text-[15px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] select-text",
+                              ttsSpeech.className,
+                              busy && "cursor-not-allowed opacity-60",
+                            )}
+                            style={{
+                              userSelect: "text",
+                              WebkitUserSelect: "text",
+                              unicodeBidi: "plaintext",
+                            }}
+                            placeholder="Type or paste your script…"
+                          />
 
-        {/* {mode === "tts" ? (
+                          {error ? (
+                            <div className="mb-3 rounded-[12px] border border-[var(--color-danger)]/30 bg-[var(--color-danger)]/10 px-3 py-2 text-[12px] text-[var(--color-danger)] select-text">
+                              {error}
+                            </div>
+                          ) : null}
+
+                          <GenerateDock
+                            chars={chars}
+                            words={words}
+                            estSec={est}
+                            busy={busy}
+                            genElapsedSec={genElapsedSec}
+                            canGenerate={Boolean(
+                              voiceId && text.trim() && !switchingTo && !busy,
+                            )}
+                            sampleScripts={SAMPLE_SCRIPTS}
+                            matchedSample={matchedSample}
+                            sampleOpen={sampleOpen}
+                            onSampleOpenChange={(open) => {
+                              if (busy && open) return;
+                              setSampleOpen(open);
+                            }}
+                            onApplySample={applySample}
+                            onGenerate={() => void generate()}
+                            onCancel={cancelGenerate}
+                            meta={meta}
+                          />
+                        </StudioFade>
+                      ) : mode === "player" ? (
+                        <StudioFade
+                          key="player"
+                          id="player"
+                          className="flex min-h-0 flex-1 flex-col"
+                        >
+                          <PlayerScreen
+                            take={playerTake}
+                            hasTakes={takes.length > 0}
+                            canPrev={canPrev}
+                            canNext={canNext}
+                            player={playerRef.current}
+                            playback={playerUi}
+                            repeatMode={repeatMode}
+                            autoplayNext={autoplayNext}
+                            onTogglePlay={() => void togglePlay()}
+                            onSeek={(t) => playerRef.current.seek(t)}
+                            onPrev={() => void skipPlayerTake(-1)}
+                            onNext={() => void skipPlayerTake(1)}
+                            onCycleRepeat={cycleRepeat}
+                            onToggleAutoplay={toggleAutoplay}
+                            onVolume={(v) => playerRef.current.setVolume(v)}
+                            onToggleMute={() => playerRef.current.toggleMute()}
+                            onSave={() => {
+                              if (!playerTake) return;
+                              void downloadTakeById(playerTake.id);
+                            }}
+                            onGoGenerate={() => setMode("tts")}
+                            onTranscribe={
+                              playerTake &&
+                              !playerTake.id.startsWith("session-")
+                                ? () => {
+                                    setSttPendingTake({
+                                      cacheHash: playerTake.id,
+                                      label:
+                                        playerTake.name ||
+                                        playerTake.voiceName ||
+                                        "Take",
+                                    });
+                                    setMode("stt");
+                                  }
+                                : undefined
+                            }
+                          />
+                        </StudioFade>
+                      ) : mode === "voices" ? (
+                        <StudioFade
+                          key="voices"
+                          id="voices"
+                          className="flex min-h-0 flex-1 flex-col"
+                        >
+                          <VoicesManagerScreen
+                            client={client}
+                            voices={voices}
+                            engines={engines}
+                            activeEngine={activeEngine}
+                            switchingTo={switchingTo}
+                            onRefresh={async () => {
+                              await softRefresh();
+                            }}
+                            onUseVoice={async (id, switchToEngine) => {
+                              if (busyRef.current) {
+                                pushToast({
+                                  title: "Generation in progress",
+                                  body: "Wait for the current run to finish before changing voice.",
+                                  tone: "info",
+                                });
+                                return;
+                              }
+                              // Switch first so the voice filter includes this id before we select it.
+                              if (
+                                switchToEngine &&
+                                switchToEngine !== activeEngine
+                              ) {
+                                await switchEngine(switchToEngine);
+                              }
+                              setVoiceId(id);
+                              setMode("tts");
+                              pushToast({
+                                title: "Voice selected",
+                                body: switchToEngine
+                                  ? "Switched engine and selected voice."
+                                  : "Ready to generate.",
+                                tone: "success",
+                              });
+                            }}
+                            onToast={(t) => pushToast(t)}
+                          />
+                        </StudioFade>
+                      ) : null}
+                    </AnimatePresence>
+                  </section>
+
+                  {/* —— Right: voice library (Generate) or takes (Recents) —— */}
+                  <AnimatePresence initial={false}>
+                    {mode !== "voices" ? (
+                      <motion.div
+                        key="tts-rail"
+                        initial={
+                          reduceMotion
+                            ? false
+                            : { width: 0, opacity: 0, x: 28, marginLeft: 0 }
+                        }
+                        animate={{
+                          width: TTS_RAIL_WIDTH,
+                          opacity: 1,
+                          x: 0,
+                          marginLeft: 12,
+                        }}
+                        exit={
+                          reduceMotion
+                            ? { width: 0, opacity: 0, marginLeft: 0 }
+                            : { width: 0, opacity: 0, x: 28, marginLeft: 0 }
+                        }
+                        transition={
+                          reduceMotion
+                            ? { duration: 0.01 }
+                            : studioRailTransition
+                        }
+                        className="flex min-h-0 shrink-0 flex-col overflow-hidden"
+                      >
+                        <div className="flex h-full min-h-0 w-[300px] flex-col gap-3">
+                          <aside className="flex min-h-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+                            {mode === "player" ? (
+                              <RecentTakesPanel
+                                takes={takes}
+                                selectedId={playerTakeId}
+                                playingId={
+                                  playerUi.playing ? loadedTakeId : null
+                                }
+                                onPlayTake={(id) => void playTakeFromList(id)}
+                                onDownload={(id) => void downloadTakeById(id)}
+                                onDelete={requestDeleteTake}
+                                onGoGenerate={() => setMode("tts")}
+                              />
+                            ) : (
+                              <>
+                                <div className="mb-3 flex items-center justify-between gap-2">
+                                  <div className="text-[13px] font-medium text-[var(--color-fg)]">
+                                    Voice library
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => setMode("voices")}
+                                    className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)] disabled:opacity-40"
+                                    title="Manage custom voices"
+                                  >
+                                    <MagicWand size={12} />
+                                    Manage
+                                  </button>
+                                </div>
+
+                                <StudioStagger
+                                  className={cn(
+                                    "min-h-0 flex-1 space-y-1 overflow-auto pr-0.5",
+                                    busy && "pointer-events-none opacity-50",
+                                  )}
+                                >
+                                  {displayedVoices.length === 0 ? (
+                                    <p className="px-1 text-[12px] text-[var(--color-faint)]">
+                                      No voices for this engine. Open Engines to
+                                      install or download.
+                                    </p>
+                                  ) : (
+                                    displayedVoices.map((v) => {
+                                      const on = v.id === voiceId;
+                                      const canPreview = voiceHasSampleAudio(v);
+                                      const previewing =
+                                        voicePreviewId === v.id;
+                                      const previewBusy =
+                                        voicePreviewBusy === v.id;
+                                      return (
+                                        <StudioStaggerItem
+                                          key={v.id}
+                                          className={cn(
+                                            "flex w-full items-center gap-2 rounded-[14px] px-2 py-2 transition-colors",
+                                            on
+                                              ? "bg-[var(--color-surface-2)]"
+                                              : "hover:bg-[var(--color-surface-2)]/60",
+                                          )}
+                                        >
+                                          <button
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() => {
+                                              if (busy) return;
+                                              setError(null);
+                                              setVoiceId(v.id);
+                                            }}
+                                            className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-not-allowed disabled:opacity-50"
+                                          >
+                                            <VoiceAvatar
+                                              voice={v}
+                                              apiBase={client.api}
+                                              size={44}
+                                            />
+                                            <span className="min-w-0 flex-1">
+                                              <span className="block truncate text-[13px] font-medium text-[var(--color-fg)]">
+                                                {v.name}
+                                              </span>
+                                              <span className="block truncate text-[11px] text-[var(--color-faint)]">
+                                                {[v.gender, v.language]
+                                                  .filter(Boolean)
+                                                  .join(" · ") || "Voice"}
+                                              </span>
+                                            </span>
+                                          </button>
+                                          {canPreview ? (
+                                            <button
+                                              type="button"
+                                              title={
+                                                previewing
+                                                  ? "Pause preview"
+                                                  : "Preview sample"
+                                              }
+                                              disabled={previewBusy || busy}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                if (busy) return;
+                                                void toggleVoicePreview(v);
+                                              }}
+                                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)] disabled:opacity-40"
+                                            >
+                                              {previewBusy ? (
+                                                <CircleNotch
+                                                  size={14}
+                                                  className="animate-spin"
+                                                />
+                                              ) : previewing ? (
+                                                <Pause
+                                                  size={14}
+                                                  weight="fill"
+                                                />
+                                              ) : (
+                                                <Play size={14} weight="fill" />
+                                              )}
+                                            </button>
+                                          ) : null}
+                                        </StudioStaggerItem>
+                                      );
+                                    })
+                                  )}
+                                </StudioStagger>
+
+                                <div
+                                  className={cn(
+                                    "mt-3 max-h-[42%] space-y-3 overflow-y-auto border-t border-[var(--color-border)] px-2.5 py-3",
+                                    busy && "pointer-events-none opacity-50",
+                                  )}
+                                  aria-disabled={busy}
+                                >
+                                  {/* Language — Kokoro filters voices; Chatterbox/Qwen set synth language_id */}
+                                  {filterByLang &&
+                                  filterLanguages.length > 0 ? (
+                                    <label className="block">
+                                      <span className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
+                                        Language
+                                      </span>
+                                      <Select
+                                        value={langFilter}
+                                        disabled={busy}
+                                        shape="pill"
+                                        size="md"
+                                        onChange={setLangFilter}
+                                        options={[
+                                          {
+                                            value: "all",
+                                            label: "All languages",
+                                          },
+                                          ...filterLanguages.map((l) => ({
+                                            value: l.code,
+                                            label: l.label || l.code,
+                                          })),
+                                        ]}
+                                      />
+                                    </label>
+                                  ) : null}
+
+                                  {synthLang &&
+                                  (activeInfo?.languages.length ?? 0) > 0 ? (
+                                    <label className="block">
+                                      <span className="mb-1.5 block text-[11px] text-[var(--color-faint)]">
+                                        Speech language
+                                      </span>
+                                      <Select
+                                        value={synthLanguage}
+                                        disabled={busy}
+                                        shape="pill"
+                                        size="md"
+                                        onChange={setSynthLanguage}
+                                        options={[
+                                          {
+                                            value: "",
+                                            label:
+                                              activeEngine === "omnivoice"
+                                                ? "Auto (600+ languages)"
+                                                : "Auto",
+                                          },
+                                          ...(activeInfo?.languages.map(
+                                            (l) => ({
+                                              value: l.code,
+                                              label:
+                                                l.label || l.name || l.code,
+                                            }),
+                                          ) ?? []),
+                                        ]}
+                                      />
+                                    </label>
+                                  ) : null}
+
+                                  {showCfg ? (
+                                    <div>
+                                      <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                                        <span className="text-[var(--color-faint)]">
+                                          {cfgHints.label}
+                                        </span>
+                                        <span className="font-mono text-[var(--color-muted)]">
+                                          {cfg.toFixed(cfgHints.precision)}
+                                        </span>
+                                      </div>
+                                      <input
+                                        type="range"
+                                        className="slider"
+                                        min={cfgHints.min}
+                                        max={cfgHints.max}
+                                        step={cfgHints.step}
+                                        value={cfg}
+                                        disabled={busy}
+                                        onChange={(e) =>
+                                          setCfg(Number(e.target.value))
+                                        }
+                                      />
+                                      {cfgHints.hint ? (
+                                        <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
+                                          {cfgHints.hint}
+                                        </p>
+                                      ) : null}
+                                    </div>
+                                  ) : null}
+
+                                  {isChatterbox ? (
+                                    <div>
+                                      <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                                        <span className="text-[var(--color-faint)]">
+                                          Exaggeration
+                                        </span>
+                                        <span className="font-mono text-[var(--color-muted)]">
+                                          {exaggeration.toFixed(2)}
+                                        </span>
+                                      </div>
+                                      <input
+                                        type="range"
+                                        className="slider"
+                                        min={0}
+                                        max={2}
+                                        step={0.05}
+                                        value={exaggeration}
+                                        disabled={busy}
+                                        onChange={(e) =>
+                                          setExaggeration(
+                                            Number(e.target.value),
+                                          )
+                                        }
+                                      />
+                                      <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
+                                        Voice expressiveness — higher is more
+                                        dramatic.
+                                      </p>
+                                    </div>
+                                  ) : null}
+
+                                  {isKokoro ? (
+                                    <div>
+                                      <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                                        <span className="text-[var(--color-faint)]">
+                                          Speed
+                                        </span>
+                                        <span className="font-mono text-[var(--color-muted)]">
+                                          {kokoroSpeed.toFixed(2)}×
+                                        </span>
+                                      </div>
+                                      <input
+                                        type="range"
+                                        className="slider"
+                                        min={0.5}
+                                        max={2}
+                                        step={0.05}
+                                        value={kokoroSpeed}
+                                        disabled={busy}
+                                        onChange={(e) =>
+                                          setKokoroSpeed(Number(e.target.value))
+                                        }
+                                      />
+                                    </div>
+                                  ) : null}
+
+                                  {isVoxcpm ? (
+                                    <div>
+                                      <div className="mb-1.5 text-[11px] text-[var(--color-faint)]">
+                                        Quality
+                                      </div>
+                                      <div className="flex gap-1">
+                                        {(
+                                          ["fast", "balanced", "high"] as const
+                                        ).map((q) => (
+                                          <button
+                                            key={q}
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() => {
+                                              if (busy) return;
+                                              setQuality(q);
+                                              try {
+                                                localStorage.setItem(
+                                                  "vs.voxcpm.quality",
+                                                  q,
+                                                );
+                                              } catch {
+                                                /* ignore */
+                                              }
+                                            }}
+                                            className={cn(
+                                              "flex-1 rounded-full border px-2 py-1.5 text-[11px] font-medium capitalize transition-colors disabled:pointer-events-none disabled:opacity-40",
+                                              quality === q
+                                                ? "border-[var(--color-accent)]/50 bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+                                                : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+                                            )}
+                                          >
+                                            {q}
+                                          </button>
+                                        ))}
+                                      </div>
+                                      <p className="mt-1 text-[10px] leading-snug text-[var(--color-faint)]">
+                                        Steps: Fast 5 · Balanced 10 · High 25
+                                      </p>
+                                    </div>
+                                  ) : null}
+
+                                  {isQwen ? (
+                                    <div className="space-y-2.5">
+                                      <div className="text-[11px] font-medium text-[var(--color-muted)]">
+                                        Advanced generation
+                                      </div>
+                                      {(
+                                        [
+                                          {
+                                            key: "temperature" as const,
+                                            label: "Temperature",
+                                            min: 0.1,
+                                            max: 2,
+                                            step: 0.05,
+                                          },
+                                          {
+                                            key: "topP" as const,
+                                            label: "Top P",
+                                            min: 0,
+                                            max: 1,
+                                            step: 0.05,
+                                          },
+                                          {
+                                            key: "topK" as const,
+                                            label: "Top K",
+                                            min: 0,
+                                            max: 100,
+                                            step: 1,
+                                          },
+                                          {
+                                            key: "repetitionPenalty" as const,
+                                            label: "Repetition",
+                                            min: 1,
+                                            max: 2,
+                                            step: 0.05,
+                                          },
+                                        ] as const
+                                      ).map((row) => (
+                                        <div key={row.key}>
+                                          <div className="mb-1 flex items-center justify-between text-[11px]">
+                                            <span className="text-[var(--color-faint)]">
+                                              {row.label}
+                                            </span>
+                                            <span className="font-mono text-[var(--color-muted)]">
+                                              {qwenParams[row.key].toFixed(
+                                                row.key === "topK" ? 0 : 2,
+                                              )}
+                                            </span>
+                                          </div>
+                                          <input
+                                            type="range"
+                                            className="slider"
+                                            min={row.min}
+                                            max={row.max}
+                                            step={row.step}
+                                            value={qwenParams[row.key]}
+                                            disabled={busy}
+                                            onChange={(e) =>
+                                              setQwenParams((p) => ({
+                                                ...p,
+                                                [row.key]: Number(
+                                                  e.target.value,
+                                                ),
+                                              }))
+                                            }
+                                          />
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : null}
+
+                                  {!showCfg &&
+                                  !isChatterbox &&
+                                  !isKokoro &&
+                                  !isVoxcpm &&
+                                  !isQwen &&
+                                  !filterByLang &&
+                                  !synthLang ? (
+                                    <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">
+                                      This engine has no extra knobs — pick a
+                                      voice and generate.
+                                    </p>
+                                  ) : null}
+                                </div>
+                              </>
+                            )}
+                          </aside>
+
+                          {/* {mode === "tts" ? (
           <SessionTakesBox
             takes={sessionTakes}
             playingId={playerUi.playing ? loadedTakeId : null}
             onPlayTake={(id) => void playTakeFromList(id)}
           />
         ) : null} */}
-        </div>
-        </motion.div>
-        ) : null}
-        </AnimatePresence>
-            </div>
-          </StudioFade>
-        )}
-        </AnimatePresence>
+                        </div>
+                      </motion.div>
+                    ) : null}
+                  </AnimatePresence>
+                </div>
+              </StudioFade>
+            )}
+          </AnimatePresence>
         </div>
       </div>
 

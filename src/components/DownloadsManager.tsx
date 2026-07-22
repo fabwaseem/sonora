@@ -28,13 +28,7 @@ interface DownloadsManagerProps {
   onOpenModels: (engineName: string) => void;
 }
 
-function JobRow({
-  job,
-  trailing,
-}: {
-  job: EngineJob;
-  trailing?: ReactNode;
-}) {
+function JobRow({ job, trailing }: { job: EngineJob; trailing?: ReactNode }) {
   const asr = isAsrJobEngine(job.engineName);
   return (
     <div className="inset flex items-center gap-3 px-3.5 py-3">
@@ -103,7 +97,7 @@ export function DownloadsManager({
   onOpenModels,
 }: DownloadsManagerProps) {
   const active = jobsApi.activeDownload;
-  const queued = jobsApi.queuedJobs;
+  const queued = jobsApi.downloadQueuedJobs;
   const recent = [...jobsApi.recentDone, ...jobsApi.recentError]
     .filter((j) => j.kind === "download" || j.kind === "install")
     .sort((a, b) => b.startedAt - a.startedAt)
@@ -146,10 +140,7 @@ export function DownloadsManager({
         >
           {empty ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-              <DownloadSimple
-                size={32}
-                className="text-[var(--color-faint)]"
-              />
+              <DownloadSimple size={32} className="text-[var(--color-faint)]" />
               <p className="text-[13px] text-[var(--color-muted)]">
                 No downloads right now
               </p>

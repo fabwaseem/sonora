@@ -57,12 +57,29 @@ export default function App() {
   const [launchReady, setLaunchReady] = useState(false);
   const [offline, setOffline] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState(() => readNavCollapsed());
+  const [downloadChrome, setDownloadChrome] = useState({
+    count: 0,
+    active: false,
+  });
+  const openDownloadsRef = useRef<(() => void) | null>(null);
   const lastLogRef = useRef<string>("");
   const setupStartedRef = useRef(false);
   const runningRef = useRef(false);
   const pendingResetRef = useRef(false);
   /** After a successful setup run, always offer onboarding if not finished. */
   const justFinishedSetupRef = useRef(false);
+
+  const handleDownloadsChromeChange = useCallback(
+    (state: { count: number; active: boolean; open: () => void }) => {
+      openDownloadsRef.current = state.open;
+      setDownloadChrome((prev) =>
+        prev.count === state.count && prev.active === state.active
+          ? prev
+          : { count: state.count, active: state.active },
+      );
+    },
+    [],
+  );
 
   const pushLog = useCallback((line: string) => {
     if (line === lastLogRef.current) return;
@@ -344,6 +361,10 @@ export default function App() {
       <TitleBar
         showSidebarButton={phase === "ready" && navCollapsed}
         onShowSidebar={() => setNavCollapsedPersist(false)}
+        showDownloadsButton={phase === "ready"}
+        downloadCount={downloadChrome.count}
+        downloadActive={downloadChrome.active}
+        onOpenDownloads={() => openDownloadsRef.current?.()}
       />
       <UpdateChecker />
 
@@ -390,6 +411,7 @@ export default function App() {
             backendUrl={backendUrl}
             navCollapsed={navCollapsed}
             onNavCollapsedChange={setNavCollapsedPersist}
+            onDownloadsChromeChange={handleDownloadsChromeChange}
           />
         </div>
       ) : null}
