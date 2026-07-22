@@ -105,12 +105,17 @@ def copy_runtime() -> None:
                 ".desktop-ready",
                 ".desktop-env-ready",
                 ".last_engine",
+                "api_access.json",
                 ".bundled-version",
             }:
                 ignored.add(name)
                 continue
             # Avatar generation prompts — local tooling only, never ship.
             if name.endswith(".prompt.txt"):
+                ignored.add(name)
+                continue
+            # Generation metadata (OpenAI prompts / persona dumps) — CLI only.
+            if name == "catalog.json" and Path(dirpath).name == "voice_avatars":
                 ignored.add(name)
                 continue
             if name in SKIP_RELEASE_FILES:

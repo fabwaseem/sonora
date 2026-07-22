@@ -54,3 +54,7 @@ def get_asr_service(request: Request):
 
 def get_join_cache(request: Request) -> JoinCache:
     return request.app.state.join_cache  # type: ignore[no-any-return]
+
+
+def get_api_access(request: Request):
+    return request.app.state.api_access

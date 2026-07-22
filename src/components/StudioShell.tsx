@@ -1635,7 +1635,7 @@ export function StudioShell({
             asrLanguages={asrInfo?.languages ?? []}
           />
         ) : mode === "settings" ? (
-          <SettingsScreen key="settings" />
+          <SettingsScreen key="settings" backendUrl={backendUrl} />
         ) : (
           <StudioFade
             key="tts-workspace"

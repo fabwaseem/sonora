@@ -1,5 +1,7 @@
 /** HTTP client for the local FastAPI backend (not Tauri commands). */
 
+import { apiFetch } from "@/lib/apiAccess";
+
 export interface Voice {
   id: string;
   name: string;
@@ -492,11 +494,11 @@ export function createBackend(baseUrl: string) {
     api,
 
     health: async () =>
-      jsonOrThrow<HealthResponse>(await fetch(`${api}/health`)),
+      jsonOrThrow<HealthResponse>(await apiFetch(`${api}/health`)),
 
     listVoices: async (): Promise<Voice[]> => {
       const data = await jsonOrThrow<{ voices: Voice[] }>(
-        await fetch(`${api}/voices`),
+        await apiFetch(`${api}/voices`),
       );
       return data.voices ?? [];
     },
@@ -536,7 +538,7 @@ export function createBackend(baseUrl: string) {
         );
       }
       return jsonOrThrow(
-        await fetch(`${api}/voices/upload`, { method: "POST", body: form }),
+        await apiFetch(`${api}/voices/upload`, { method: "POST", body: form }),
       );
     },
 
@@ -552,7 +554,7 @@ export function createBackend(baseUrl: string) {
         file instanceof File ? file.name : filename,
       );
       return jsonOrThrow<Voice>(
-        await fetch(`${api}/voices/${encodeURIComponent(voiceId)}/avatar`, {
+        await apiFetch(`${api}/voices/${encodeURIComponent(voiceId)}/avatar`, {
           method: "POST",
           body: form,
         }),
@@ -561,13 +563,13 @@ export function createBackend(baseUrl: string) {
 
     clearVoiceAvatar: async (voiceId: string): Promise<Voice> =>
       jsonOrThrow<Voice>(
-        await fetch(`${api}/voices/${encodeURIComponent(voiceId)}/avatar`, {
+        await apiFetch(`${api}/voices/${encodeURIComponent(voiceId)}/avatar`, {
           method: "DELETE",
         }),
       ),
 
     deleteVoice: async (voiceId: string): Promise<void> => {
-      const res = await fetch(
+      const res = await apiFetch(
         `${api}/voices/${encodeURIComponent(voiceId)}`,
         { method: "DELETE" },
       );
@@ -593,7 +595,7 @@ export function createBackend(baseUrl: string) {
       },
     ): Promise<Voice> =>
       jsonOrThrow<Voice>(
-        await fetch(`${api}/voices/${encodeURIComponent(voiceId)}/meta`, {
+        await apiFetch(`${api}/voices/${encodeURIComponent(voiceId)}/meta`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(meta),
@@ -603,7 +605,7 @@ export function createBackend(baseUrl: string) {
     fetchVoiceAudio: async (
       voiceId: string,
     ): Promise<{ data: ArrayBuffer; filename: string }> => {
-      const res = await fetch(
+      const res = await apiFetch(
         `${api}/voices/${encodeURIComponent(voiceId)}/audio`,
       );
       if (!res.ok) {
@@ -619,7 +621,7 @@ export function createBackend(baseUrl: string) {
     },
 
     exportVoicesZip: async (): Promise<ArrayBuffer> => {
-      const res = await fetch(`${api}/voices/export`);
+      const res = await apiFetch(`${api}/voices/export`);
       if (!res.ok) {
         let detail = res.statusText;
         try {
@@ -640,7 +642,7 @@ export function createBackend(baseUrl: string) {
       const data = await jsonOrThrow<{
         engines: EngineInfo[];
         active: string | null;
-      }>(await fetch(`${api}/engines`));
+      }>(await apiFetch(`${api}/engines`));
       return {
         engines: data.engines ?? [],
         active: data.active ?? null,
@@ -649,7 +651,7 @@ export function createBackend(baseUrl: string) {
 
     activateEngine: async (name: string) =>
       jsonOrThrow<EngineInfo>(
-        await fetch(`${api}/engines/activate`, {
+        await apiFetch(`${api}/engines/activate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name }),
@@ -658,20 +660,20 @@ export function createBackend(baseUrl: string) {
 
     loadEngine: async (name: string) =>
       jsonOrThrow<EngineInfo>(
-        await fetch(eng(api, name, "/load"), { method: "POST" }),
+        await apiFetch(eng(api, name, "/load"), { method: "POST" }),
       ),
 
     startInstall: async (name: string) =>
       jsonOrThrow<InstallStatus>(
-        await fetch(eng(api, name, "/install"), { method: "POST" }),
+        await apiFetch(eng(api, name, "/install"), { method: "POST" }),
       ),
 
     getInstallStatus: async (name: string) =>
-      jsonOrThrow<InstallStatus>(await fetch(eng(api, name, "/install"))),
+      jsonOrThrow<InstallStatus>(await apiFetch(eng(api, name, "/install"))),
 
     startDownload: async (name: string, opts?: { forceFresh?: boolean }) =>
       jsonOrThrow<DownloadStatus>(
-        await fetch(
+        await apiFetch(
           eng(
             api,
             name,
@@ -682,21 +684,21 @@ export function createBackend(baseUrl: string) {
       ),
 
     getDownloadStatus: async (name: string) =>
-      jsonOrThrow<DownloadStatus>(await fetch(eng(api, name, "/download"))),
+      jsonOrThrow<DownloadStatus>(await apiFetch(eng(api, name, "/download"))),
 
     cancelDownload: async (name: string) =>
       jsonOrThrow<DownloadStatus>(
-        await fetch(eng(api, name, "/download/cancel"), { method: "POST" }),
+        await apiFetch(eng(api, name, "/download/cancel"), { method: "POST" }),
       ),
 
     cancelSynthesize: async () =>
       jsonOrThrow<{ state: string; cancelled: boolean }>(
-        await fetch(`${api}/synthesize/cancel`, { method: "POST" }),
+        await apiFetch(`${api}/synthesize/cancel`, { method: "POST" }),
       ),
 
     asrStatus: async (): Promise<AsrStatus> => {
       const data = await jsonOrThrow<AsrStatusPayload>(
-        await fetch(`${api}/asr/status`),
+        await apiFetch(`${api}/asr/status`),
       );
       return mapAsrStatus(data);
     },
@@ -708,7 +710,7 @@ export function createBackend(baseUrl: string) {
       const data = await jsonOrThrow<{
         active: string;
         engines: NonNullable<AsrStatusPayload["engines"]>;
-      }>(await fetch(`${api}/asr/engines`));
+      }>(await apiFetch(`${api}/asr/engines`));
       return {
         active: data.active,
         engines: (data.engines ?? []).map(mapAsrEngine),
@@ -717,7 +719,7 @@ export function createBackend(baseUrl: string) {
 
     activateAsr: async (name: string): Promise<AsrStatus> => {
       const data = await jsonOrThrow<AsrStatusPayload>(
-        await fetch(`${api}/asr/activate`, {
+        await apiFetch(`${api}/asr/activate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name }),
@@ -728,7 +730,7 @@ export function createBackend(baseUrl: string) {
 
     cancelTranscribe: async () =>
       jsonOrThrow<{ state: string; cancelled: boolean }>(
-        await fetch(`${api}/asr/transcribe/cancel`, { method: "POST" }),
+        await apiFetch(`${api}/asr/transcribe/cancel`, { method: "POST" }),
       ),
 
     transcribe: async (options: {
@@ -755,7 +757,7 @@ export function createBackend(baseUrl: string) {
       if (options.language) form.append("language", options.language);
       form.append("timestamps", options.timestamps ? "true" : "false");
 
-      const res = await fetch(`${api}/asr/transcribe`, {
+      const res = await apiFetch(`${api}/asr/transcribe`, {
         method: "POST",
         body: form,
         signal: options.signal,
@@ -796,21 +798,21 @@ export function createBackend(baseUrl: string) {
 
     startDeleteWeights: async (name: string) =>
       jsonOrThrow<DeleteWeightsStatus>(
-        await fetch(eng(api, name, "/delete-weights"), { method: "POST" }),
+        await apiFetch(eng(api, name, "/delete-weights"), { method: "POST" }),
       ),
 
     getDeleteWeightsStatus: async (name: string) =>
       jsonOrThrow<DeleteWeightsStatus>(
-        await fetch(eng(api, name, "/delete-weights")),
+        await apiFetch(eng(api, name, "/delete-weights")),
       ),
 
     startUninstall: async (name: string) =>
       jsonOrThrow<UninstallStatus>(
-        await fetch(eng(api, name, "/uninstall"), { method: "POST" }),
+        await apiFetch(eng(api, name, "/uninstall"), { method: "POST" }),
       ),
 
     getUninstallStatus: async (name: string) =>
-      jsonOrThrow<UninstallStatus>(await fetch(eng(api, name, "/uninstall"))),
+      jsonOrThrow<UninstallStatus>(await apiFetch(eng(api, name, "/uninstall"))),
 
     synthesize: async (
       text: string,
@@ -831,7 +833,7 @@ export function createBackend(baseUrl: string) {
       },
     ): Promise<SynthResult> => {
       const o = options ?? {};
-      const res = await fetch(`${api}/synthesize`, {
+      const res = await apiFetch(`${api}/synthesize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: o.signal,
@@ -883,10 +885,10 @@ export function createBackend(baseUrl: string) {
     },
 
     listCache: async () =>
-      jsonOrThrow<CacheListResponse>(await fetch(`${api}/cache`)),
+      jsonOrThrow<CacheListResponse>(await apiFetch(`${api}/cache`)),
 
     fetchCacheAudio: async (hash: string): Promise<ArrayBuffer> => {
-      const res = await fetch(
+      const res = await apiFetch(
         `${api}/cache/${encodeURIComponent(hash)}/audio`,
       );
       if (!res.ok) {
@@ -897,7 +899,7 @@ export function createBackend(baseUrl: string) {
 
     deleteCacheEntry: async (hash: string) =>
       jsonOrThrow<{ deleted: string }>(
-        await fetch(`${api}/cache/${encodeURIComponent(hash)}`, {
+        await apiFetch(`${api}/cache/${encodeURIComponent(hash)}`, {
           method: "DELETE",
         }),
       ),

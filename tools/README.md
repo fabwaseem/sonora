@@ -1,6 +1,11 @@
 # Sonora utility scripts
 
-Dev-only tooling. **Not bundled** into the desktop app install.
+**Dev-only.** Never exposed via the HTTP API or desktop UI, and **not bundled**
+into the Tauri install (`tools/` is outside `runtime-protected/`).
+
+Library voice portraits are generated only when you run these scripts locally.
+The app only **serves** the resulting JPEGs (`GET /api/voices/{id}/avatar`) and
+lets users upload/clear portraits on **custom** voices.
 
 | Script | Purpose |
 | ------ | ------- |
@@ -40,8 +45,8 @@ cd tools
 ```
 
 Outputs land in `runtime/backend/voice_avatars/<engine|library>/<id>.jpg`
-(256×256 JPEG by default). The app serves them at `GET /api/voices/{id}/avatar`
-when `has_avatar` is true.
+(256×256 JPEG by default). Catalog / prompt metadata stays under `tools/data/`
+— never under a shipped `voice_avatars/catalog.json`.
 
 **Why generation is slow:** OpenAI GPT Image still has to invent the full
 portrait server-side (~30–120s). File size/format only affect storage after

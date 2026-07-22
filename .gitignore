@@ -3,6 +3,8 @@ tools/avatars/
 tools/**/__pycache__/
 tools/**/*.pyc
 runtime/backend/voice_avatars/**/*.prompt.txt
+# Avatar generation metadata (prompts / OpenAI dumps) — CLI only, never ship
+runtime/backend/voice_avatars/catalog.json
 
 # Logs
 logs
@@ -45,6 +47,8 @@ runtime/backend/uploads/
 runtime/backend/.desktop-ready
 runtime/backend/.desktop-env-ready
 runtime/backend/.last_engine
+runtime/backend/api_access.json
+api_results/
 runtime/**/__pycache__/
 runtime/**/*.pyc
 runtime/backend/.uv-cache/

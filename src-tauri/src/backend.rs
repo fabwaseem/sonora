@@ -275,6 +275,7 @@ fn should_preserve_on_restage(name: &str) -> bool {
             | ".desktop-ready"
             | ".desktop-env-ready"
             | ".last_engine"
+            | "api_access.json"
             | ".bundled-version"
     ) || name.starts_with("venv-")
 }
@@ -672,6 +673,11 @@ fn cleanup_avatar_prompt_files(avatars: &Path) {
     let Ok(walker) = std::fs::read_dir(avatars) else {
         return;
     };
+    // Drop generation-only metadata at the voice_avatars root.
+    let catalog = avatars.join("catalog.json");
+    if catalog.is_file() {
+        let _ = std::fs::remove_file(&catalog);
+    }
     // voice_avatars/<folder>/*.prompt.txt
     for folder in walker.flatten() {
         let path = folder.path();
@@ -679,7 +685,7 @@ fn cleanup_avatar_prompt_files(avatars: &Path) {
             if path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".prompt.txt"))
+                .is_some_and(|n| n.ends_with(".prompt.txt") || n == "catalog.json")
             {
                 let _ = std::fs::remove_file(&path);
             }

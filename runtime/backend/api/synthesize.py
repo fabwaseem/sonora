@@ -119,6 +119,7 @@ def synthesize(
             sample_rate=result.sample_rate,
             duration_sec=result.duration_sec,
             inference_ms=result.inference_ms,
+            voice_id=body.speakers[0].voice if body.speakers else "",
         )
         response_headers = dict(headers)
         if result.cache_hash:

@@ -29,6 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .api.asr import router as asr_router
+from .api.access import router as access_router
 from .api.cache import router as cache_router
 from .api.download import router as download_router
 from .api.engines import router as engines_router
@@ -41,6 +42,7 @@ from .config import BACKEND_ROOT, Settings, get_settings
 from .core.engine_manager import EngineManager
 from .core.exceptions import BackendError
 from .core.version import get_version
+from .services.api_access import ensure_api_key, load_api_access
 from .services.chatterbox_install import ChatterboxInstaller, EngineEnvInstaller
 from .services.model_download import ModelDownloader
 from .services.model_delete import ModelDeleter
@@ -129,6 +131,31 @@ def _start_background_asr_warmup(asr: AsrEngineManager) -> threading.Thread:
     return t
 
 
+def _is_loopback(request: Request) -> bool:
+    host = (request.client.host if request.client else "") or ""
+    return host in {"127.0.0.1", "::1", "localhost"}
+
+
+def _extract_api_key(request: Request) -> str | None:
+    header = request.headers.get("x-api-key")
+    if header and header.strip():
+        return header.strip()
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+        return token or None
+    return None
+
+
+def _key_matches(provided: str, expected: str) -> bool:
+    import hmac
+
+    return hmac.compare_digest(
+        provided.encode("utf-8"),
+        expected.encode("utf-8"),
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     # Re-configure HF cache from the resolved settings.models_dir so a
@@ -160,26 +187,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:  # noqa: BLE001
                 log.exception("ASR unload failed")
 
+    api_access = ensure_api_key(load_api_access())
+
+    docs_url = "/docs" if api_access.docs_enabled else None
+    redoc_url = "/redoc" if api_access.docs_enabled else None
+    openapi_url = "/openapi.json" if api_access.docs_enabled else None
+
     app = FastAPI(
-        title="Multi-engine TTS API",
+        title="Sonora Local API",
+        description=(
+            "Local TTS + STT HTTP API for Sonora. Use from other apps, scripts, "
+            "or AI agents. Authenticate with `X-API-Key` or `Authorization: Bearer` "
+            "when API key protection is enabled."
+        ),
         version=get_version(),
         lifespan=lifespan,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
+        openapi_url=openapi_url,
     )
 
-    # CORS — permissive for local Tauri/Vite UI. allow_private_network is
-    # required so Chromium Private Network Access preflights from
-    # http://localhost:1420 / https://tauri.localhost → 127.0.0.1 succeed
-    # (otherwise Starlette returns 400 "Disallowed CORS private-network"
-    # and the desktop UI shows "Failed to fetch").
+    cors_origins = list(api_access.cors_origins) or ["*"]
+    # CORS — permissive by default for local Tauri/Vite UI. allow_private_network
+    # is required so Chromium Private Network Access preflights succeed.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=cors_origins,
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
         allow_private_network=True,
-        # Synth responses carry rate/duration in custom headers; browsers hide
-        # them from JS unless exposed (matters when the UI is not same-origin).
         expose_headers=[
             "X-Sample-Rate",
             "X-Inference-Ms",
@@ -190,7 +227,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ],
     )
 
+    @app.middleware("http")
+    async def api_key_guard(request: Request, call_next):
+        cfg = getattr(request.app.state, "api_access", None)
+        if cfg is None or not cfg.require_api_key or not cfg.api_key:
+            return await call_next(request)
+
+        path = request.url.path or ""
+        # Always allow CORS preflight + health probe.
+        if request.method == "OPTIONS" or path == "/api/health":
+            return await call_next(request)
+        # Public OpenAPI docs when enabled.
+        if cfg.docs_enabled and path in {"/docs", "/redoc", "/openapi.json"}:
+            return await call_next(request)
+        # Access discovery endpoints from loopback without a key.
+        if path.startswith("/api/access") and _is_loopback(request):
+            return await call_next(request)
+
+        if cfg.allow_loopback_without_key and _is_loopback(request):
+            return await call_next(request)
+
+        provided = _extract_api_key(request)
+        if not provided or not _key_matches(provided, cfg.api_key):
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "detail": "Invalid or missing API key. Send X-API-Key or Authorization: Bearer.",
+                    "code": "unauthorized",
+                },
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return await call_next(request)
+
     # ---- state singletons
+    app.state.api_access = api_access
     voice_registry = VoiceRegistry(
         voices_dir=settings.voices_dir,
         uploads_dir=settings.uploads_dir,
@@ -305,6 +375,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     }
     # ---- routers
     app.include_router(health_router)
+    app.include_router(access_router)
     app.include_router(engines_router)
     app.include_router(voices_router)
     app.include_router(synthesize_router)

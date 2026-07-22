@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate Sonora-themed voice avatars with OpenAI GPT Image 2.
 
-Dev utility — not part of the app bundle. Saves compact JPEGs under
-``runtime/backend/voice_avatars/`` (default 256×256, quality ~82).
+Dev CLI only — not an API route, not in the desktop UI, not in the app bundle.
+Run this script yourself when you want new library portraits. The app only
+serves the JPEGs you write under ``runtime/backend/voice_avatars/``.
 
 API generation is the slow part (~30–120s/image). Defaults favor speed:
 ``quality=medium`` + post-resize to avatar size. Use ``--quality high`` only

@@ -5,6 +5,7 @@ import {
   register,
   unregister,
 } from "@tauri-apps/plugin-global-shortcut";
+import { apiFetch } from "@/lib/apiAccess";
 import {
   isHallucinationDelta,
   readDictationPrefs,
@@ -194,13 +195,13 @@ class DictationController {
   async warmupAsr() {
     try {
       if (this.prefs.model) {
-        await fetch(`${this.backendUrl}/api/asr/activate`, {
+        await apiFetch(`${this.backendUrl}/api/asr/activate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: this.prefs.model }),
         });
       }
-      await fetch(`${this.backendUrl}/api/asr/warmup`, { method: "POST" });
+      await apiFetch(`${this.backendUrl}/api/asr/warmup`, { method: "POST" });
     } catch {
       /* backend may still be booting — first dictate will load */
     }
@@ -517,7 +518,7 @@ class DictationController {
       const prompt = boostPrompt(this.dictionary.boostWords);
       if (prompt) fd.append("prompt", prompt);
 
-      const res = await fetch(`${this.backendUrl}/api/asr/dictate`, {
+      const res = await apiFetch(`${this.backendUrl}/api/asr/dictate`, {
         method: "POST",
         body: fd,
       });
