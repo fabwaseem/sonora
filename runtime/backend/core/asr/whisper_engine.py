@@ -317,3 +317,170 @@ class WhisperEngine(AsrEngine):
             inference_ms=inference_ms,
             segments=segments,
         )
+
+    def transcribe_stream(self, req: AsrRequest):
+        """Yield token-level partials via TextIteratorStreamer (Whisper generate).
+
+        Falls back to growing-prefix re-decodes if streaming generate fails.
+        """
+        if not self.is_loaded():
+            self.load()
+        import librosa
+
+        wav, _ = librosa.load(req.audio_path, sr=_SAMPLE_RATE, mono=True)
+        duration = len(wav) / float(_SAMPLE_RATE)
+        rms, speech_ratio = self._speech_stats(wav)
+        speech_sec = duration * speech_ratio
+
+        if req.dictate and (
+            rms < _DICTATE_RMS_MIN
+            or speech_ratio < _DICTATE_MIN_SPEECH_RATIO
+            or speech_sec < _DICTATE_MIN_SPEECH_SEC
+        ):
+            yield AsrResult(
+                text="",
+                language=(req.language or "").strip().lower() or "",
+                duration_sec=duration,
+                inference_ms=0,
+                segments=[],
+            )
+            return
+
+        language = (req.language or "").strip().lower()
+        if not language or language == "auto":
+            language = self._detect_language(wav)
+
+        try:
+            yield from self._stream_tokens(wav, language, req, duration, speech_ratio)
+            return
+        except Exception:  # noqa: BLE001
+            log.warning("whisper token stream failed; using prefix windows", exc_info=True)
+
+        # Fallback: re-decode growing audio prefixes for progressive partials.
+        t0 = time.perf_counter()
+        last = ""
+        for frac in (0.5, 0.75, 1.0):
+            n = max(int(len(wav) * frac), int(_SAMPLE_RATE * 0.45))
+            n = min(n, len(wav))
+            prefix = wav[:n].copy()
+            generate_kwargs: dict[str, Any] = {
+                "task": "transcribe",
+                "language": language or None,
+            }
+            prompt = (req.prompt or "").strip()
+            if prompt and self._processor is not None:
+                try:
+                    generate_kwargs["prompt_ids"] = self._processor.get_prompt_ids(
+                        prompt[:800]
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            out = self._pipe(
+                prefix,
+                return_timestamps=False,
+                generate_kwargs=generate_kwargs,
+            )
+            text = (out.get("text") or "").strip()
+            if req.dictate:
+                text = scrub_hallucinations(text, speech_ratio=speech_ratio)
+            if text and text != last:
+                last = text
+                yield AsrResult(
+                    text=text,
+                    language=language,
+                    duration_sec=duration,
+                    inference_ms=int((time.perf_counter() - t0) * 1000),
+                    segments=[],
+                )
+        if not last:
+            yield AsrResult(
+                text="",
+                language=language,
+                duration_sec=duration,
+                inference_ms=int((time.perf_counter() - t0) * 1000),
+                segments=[],
+            )
+
+    def _stream_tokens(
+        self,
+        wav,
+        language: str,
+        req: AsrRequest,
+        duration: float,
+        speech_ratio: float,
+    ):
+        import torch
+        from threading import Thread
+        from transformers import TextIteratorStreamer
+
+        assert self._model is not None and self._processor is not None
+        device = next(self._model.parameters()).device
+        dtype = next(self._model.parameters()).dtype
+
+        inputs = self._processor(
+            wav,
+            sampling_rate=_SAMPLE_RATE,
+            return_tensors="pt",
+        )
+        input_features = inputs.input_features.to(device=device, dtype=dtype)
+
+        gen_kwargs: dict[str, Any] = {
+            "input_features": input_features,
+            "max_new_tokens": 256,
+        }
+        try:
+            gen_kwargs["forced_decoder_ids"] = (
+                self._processor.get_decoder_prompt_ids(
+                    language=language or None,
+                    task="transcribe",
+                )
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+        prompt = (req.prompt or "").strip()
+        if prompt:
+            try:
+                prompt_ids = self._processor.get_prompt_ids(prompt[:800])
+                if prompt_ids is not None:
+                    gen_kwargs["prompt_ids"] = prompt_ids
+            except Exception:  # noqa: BLE001
+                pass
+
+        streamer = TextIteratorStreamer(
+            self._processor.tokenizer,
+            skip_prompt=True,
+            skip_special_tokens=True,
+        )
+        gen_kwargs["streamer"] = streamer
+
+        thread = Thread(target=self._model.generate, kwargs=gen_kwargs, daemon=True)
+        t0 = time.perf_counter()
+        thread.start()
+        acc = ""
+        emitted = False
+        for piece in streamer:
+            if not piece:
+                continue
+            acc += piece
+            text = acc.strip()
+            if req.dictate:
+                text = scrub_hallucinations(text, speech_ratio=speech_ratio)
+            if text:
+                emitted = True
+                yield AsrResult(
+                    text=text,
+                    language=language,
+                    duration_sec=duration,
+                    inference_ms=int((time.perf_counter() - t0) * 1000),
+                    segments=[],
+                )
+        thread.join(timeout=120)
+        if not emitted:
+            yield AsrResult(
+                text="",
+                language=language,
+                duration_sec=duration,
+                inference_ms=int((time.perf_counter() - t0) * 1000),
+                segments=[],
+            )

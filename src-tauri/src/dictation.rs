@@ -1,7 +1,9 @@
-//! Global dictation helpers: text focus check, Unicode inject, monitor geometry.
+//! Global dictation helpers: focus, inject (UIA → SendInput/clipboard), overlay, mic, autostart.
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
+};
 
 #[cfg(windows)]
 mod win {
@@ -16,19 +18,68 @@ mod win {
         GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows::Win32::System::Ole::CF_UNICODETEXT;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-        IsWindowVisible, SendMessageW, GUITHREADINFO, WM_GETTEXTLENGTH,
+        GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowTextW,
+        GetWindowThreadProcessId, IsWindowVisible, SendMessageW, GUITHREADINFO, WM_GETTEXTLENGTH,
     };
 
     fn class_name(hwnd: HWND) -> String {
         let mut buf = [0u16; 256];
         let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
         String::from_utf16_lossy(&buf[..n])
+    }
+
+    fn window_title(hwnd: HWND) -> String {
+        let mut buf = [0u16; 512];
+        let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+
+    pub fn foreground_app() -> (String, String) {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.0.is_null() {
+            return (String::new(), String::new());
+        }
+        let title = window_title(fg);
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+        let exe = if pid == 0 {
+            String::new()
+        } else {
+            unsafe {
+                match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                    Ok(handle) => {
+                        let mut buf = [0u16; 512];
+                        let mut size = buf.len() as u32;
+                        let ok = QueryFullProcessImageNameW(
+                            handle,
+                            windows::Win32::System::Threading::PROCESS_NAME_FORMAT(0),
+                            windows::core::PWSTR(buf.as_mut_ptr()),
+                            &mut size,
+                        );
+                        let _ = windows::Win32::Foundation::CloseHandle(handle);
+                        if ok.is_ok() {
+                            let path = String::from_utf16_lossy(&buf[..size as usize]);
+                            path.rsplit(['\\', '/'])
+                                .next()
+                                .unwrap_or("")
+                                .to_string()
+                        } else {
+                            String::new()
+                        }
+                    }
+                    Err(_) => String::new(),
+                }
+            }
+        };
+        (exe, title)
     }
 
     pub fn has_text_focus() -> bool {
@@ -50,7 +101,6 @@ mod win {
         };
 
         let cls = class_name(focus).to_lowercase();
-        // Classic Win32 / common frameworks
         if cls.contains("edit")
             || cls.contains("richedit")
             || cls.contains("textinput")
@@ -62,21 +112,13 @@ mod win {
             return true;
         }
 
-        // Many apps keep caret in a child Edit; walk a light heuristic via WM_GETTEXTLENGTH
-        // on focus — non-zero max length often means text control.
         let len = unsafe {
             SendMessageW(focus, WM_GETTEXTLENGTH, Some(WPARAM(0)), Some(LPARAM(0)))
         };
-        // len >= 0 always for Edit; for non-edit often 0. Allow 0-length empty fields too
-        // by checking class patterns above. Fallback: if hwndFocus differs from fg, assume
-        // a focused control exists (browser/Electron).
         if focus.0 != fg.0 {
             return true;
         }
 
-        // Last resort: allow if foreground is a normal visible window (user asked for
-        // "any input" — browsers don't expose Edit class). Prefer allowing + inject fail
-        // soft over blocking Chrome/Edge.
         let fg_cls = class_name(fg).to_lowercase();
         !fg_cls.contains("shell_traywnd")
             && !fg_cls.contains("progman")
@@ -106,7 +148,6 @@ mod win {
     }
 
     fn release_stuck_modifiers() {
-        // Hold-to-talk leaves Ctrl/Shift/Alt physically down; that poisons Ctrl+V.
         const KEYS: [VIRTUAL_KEY; 3] = [VK_CONTROL, VK_SHIFT, VK_MENU];
         unsafe {
             for vk in KEYS {
@@ -131,7 +172,7 @@ mod win {
     }
 
     fn send_unicode_char(ch: u16, key_up: bool) {
-        let mut input = INPUT {
+        let input = INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
@@ -150,8 +191,6 @@ mod win {
         unsafe {
             let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
         }
-        // silence unused mut warning path
-        let _ = &mut input;
     }
 
     pub fn inject_unicode(text: &str) -> Result<(), String> {
@@ -160,9 +199,7 @@ mod win {
             if ch == 0 {
                 continue;
             }
-            // Newlines as Enter
             if ch == 0x000A {
-                // VK_RETURN
                 let down = INPUT {
                     r#type: INPUT_KEYBOARD,
                     Anonymous: INPUT_0 {
@@ -188,7 +225,6 @@ mod win {
         Ok(())
     }
 
-    /// Clipboard + Ctrl+V — more reliable for long strings / elevated edge cases.
     pub fn inject_via_clipboard(text: &str) -> Result<(), String> {
         release_stuck_modifiers();
         unsafe {
@@ -208,16 +244,18 @@ mod win {
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
             let _ = GlobalUnlock(hmem);
-            if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(windows::Win32::Foundation::HANDLE(hmem.0)))
-                .is_err()
+            if SetClipboardData(
+                CF_UNICODETEXT.0 as u32,
+                Some(windows::Win32::Foundation::HANDLE(hmem.0)),
+            )
+            .is_err()
             {
                 let _ = CloseClipboard();
                 return Err("SetClipboardData failed".into());
             }
             let _ = CloseClipboard();
 
-            // Ctrl+V
-            let mut inputs = [
+            let inputs = [
                 INPUT {
                     r#type: INPUT_KEYBOARD,
                     Anonymous: INPUT_0 {
@@ -268,9 +306,146 @@ mod win {
                 },
             ];
             let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-            let _ = &mut inputs;
         }
         Ok(())
+    }
+
+    /// Append via UI Automation ValuePattern when the focused control supports it.
+    pub fn inject_via_uia(text: &str) -> Result<(), String> {
+        use windows::core::{BSTR, Interface};
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId,
+        };
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
+                    .map_err(|e| format!("UIA init failed: {e}"))?;
+            let element = automation
+                .GetFocusedElement()
+                .map_err(|e| format!("No focused UIA element: {e}"))?;
+
+            let pattern = element
+                .GetCurrentPattern(UIA_ValuePatternId)
+                .map_err(|_| "Focused control has no ValuePattern".to_string())?;
+            let value: IUIAutomationValuePattern = pattern
+                .cast()
+                .map_err(|_| "ValuePattern cast failed".to_string())?;
+
+            if value
+                .CurrentIsReadOnly()
+                .map(|b| b.as_bool())
+                .unwrap_or(true)
+            {
+                return Err("Focused control is read-only".into());
+            }
+
+            let current = value
+                .CurrentValue()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            let next = format!("{current}{text}");
+            value
+                .SetValue(&BSTR::from(next.as_str()))
+                .map_err(|e| format!("UIA SetValue failed: {e}"))?;
+            Ok(())
+        }
+    }
+
+    pub fn set_autostart(enabled: bool) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::w;
+        use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER,
+            KEY_SET_VALUE, KEY_WRITE, REG_SZ,
+        };
+
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let value_name = w!("Sonora");
+
+        unsafe {
+            let mut hkey = Default::default();
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                Some(0),
+                KEY_WRITE | KEY_SET_VALUE,
+                &mut hkey,
+            )
+            .ok()
+            .map_err(|e| format!("RegOpenKeyEx: {e}"))?;
+
+            let result = if enabled {
+                let wide: Vec<u16> = OsStrExt::encode_wide(exe.as_os_str())
+                    .chain(std::iter::once(0))
+                    .collect();
+                let byte_len = (wide.len() * 2) as u32;
+                RegSetValueExW(
+                    hkey,
+                    value_name,
+                    Some(0),
+                    REG_SZ,
+                    Some(std::slice::from_raw_parts(
+                        wide.as_ptr() as *const u8,
+                        byte_len as usize,
+                    )),
+                )
+                .ok()
+                .map_err(|e| format!("RegSetValueEx: {e}"))
+            } else {
+                let status = RegDeleteValueW(hkey, value_name);
+                if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+                    Ok(())
+                } else {
+                    Err(format!("RegDeleteValue: {status:?}"))
+                }
+            };
+            let _ = RegCloseKey(hkey);
+            result
+        }
+    }
+
+    pub fn get_autostart() -> bool {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+        };
+
+        unsafe {
+            let mut hkey = Default::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                Some(0),
+                KEY_READ,
+                &mut hkey,
+            )
+            .ok()
+            .is_err()
+            {
+                return false;
+            }
+            let mut ty = REG_SZ;
+            let mut size = 0u32;
+            let exists = RegQueryValueExW(
+                hkey,
+                w!("Sonora"),
+                None,
+                Some(&mut ty),
+                None,
+                Some(&mut size),
+            )
+            .ok()
+            .is_ok()
+                && size > 0;
+            let _ = RegCloseKey(hkey);
+            exists
+        }
     }
 }
 
@@ -287,6 +462,13 @@ pub struct MonitorWorkArea {
 #[serde(rename_all = "camelCase")]
 pub struct FocusInfo {
     pub has_text_focus: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundApp {
+    pub exe: String,
+    pub title: String,
 }
 
 #[tauri::command]
@@ -306,6 +488,22 @@ pub fn dictation_focus_info() -> FocusInfo {
 }
 
 #[tauri::command]
+pub fn dictation_foreground_app() -> ForegroundApp {
+    #[cfg(windows)]
+    {
+        let (exe, title) = win::foreground_app();
+        ForegroundApp { exe, title }
+    }
+    #[cfg(not(windows))]
+    {
+        ForegroundApp {
+            exe: String::new(),
+            title: String::new(),
+        }
+    }
+}
+
+#[tauri::command]
 pub fn dictation_inject_text(text: String, method: Option<String>) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
@@ -316,8 +514,14 @@ pub fn dictation_inject_text(text: String, method: Option<String>) -> Result<(),
         match method.as_str() {
             "clipboard" => win::inject_via_clipboard(&text),
             "unicode" => win::inject_unicode(&text),
+            "uia" => win::inject_via_uia(&text)
+                .or_else(|_| win::inject_unicode(&text))
+                .or_else(|_| win::inject_via_clipboard(&text)),
             _ => {
-                // Short → unicode typing; longer → clipboard paste for speed
+                // Auto: UIA ValuePattern first, then unicode / clipboard.
+                if win::inject_via_uia(&text).is_ok() {
+                    return Ok(());
+                }
                 if text.chars().count() <= 24 {
                     win::inject_unicode(&text).or_else(|_| win::inject_via_clipboard(&text))
                 } else {
@@ -350,7 +554,33 @@ pub fn dictation_foreground_monitor() -> Option<MonitorWorkArea> {
     }
 }
 
+#[tauri::command]
+pub fn dictation_get_autostart() -> bool {
+    #[cfg(windows)]
+    {
+        win::get_autostart()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+pub fn dictation_set_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::set_autostart(enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("Autostart is only supported on Windows".into())
+    }
+}
+
 const OVERLAY_LABEL: &str = "dictation-overlay";
+const MIC_LABEL: &str = "dictation-mic";
 
 pub struct CloseToTray(pub std::sync::atomic::AtomicBool);
 
@@ -382,7 +612,7 @@ pub async fn dictation_show_overlay(app: AppHandle) -> Result<(), String> {
     }
 
     let url = WebviewUrl::App("overlay.html".into());
-    let window = WebviewWindowBuilder::new(&app, OVERLAY_LABEL, url)
+    let builder = WebviewWindowBuilder::new(&app, OVERLAY_LABEL, url)
         .title("Sonora Dictation")
         .decorations(false)
         .transparent(true)
@@ -392,12 +622,18 @@ pub async fn dictation_show_overlay(app: AppHandle) -> Result<(), String> {
         .focused(false)
         .visible(true)
         .shadow(false)
-        .inner_size(overlay_w as f64, overlay_h as f64)
-        .build()
-        .map_err(|e| e.to_string())?;
+        .inner_size(overlay_w as f64, overlay_h as f64);
+
+    #[allow(unused_mut)]
+    let mut builder = builder;
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        builder = builder.background_color(tauri::window::Color(0, 0, 0, 0));
+    }
+
+    let window = builder.build().map_err(|e| e.to_string())?;
 
     let _ = window.set_position(PhysicalPosition::new(x, y));
-    // Click-through so focus stays on the target input
     let _ = window.set_ignore_cursor_events(true);
     Ok(())
 }
@@ -406,6 +642,99 @@ pub async fn dictation_show_overlay(app: AppHandle) -> Result<(), String> {
 pub async fn dictation_hide_overlay(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
         let _ = win.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn dictation_show_mic(app: AppHandle) -> Result<(), String> {
+    let area = dictation_foreground_monitor().unwrap_or(MonitorWorkArea {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+    });
+    let mic_w = 56u32;
+    let mic_h = 56u32;
+    let x = area.x + (area.width as i32) - (mic_w as i32) - 28;
+    let y = area.y + (area.height as i32) - (mic_h as i32) - 120;
+
+    // Reuse a single window — never spawn a second FAB.
+    if let Some(win) = app.get_webview_window(MIC_LABEL) {
+        let _ = win.show();
+        #[cfg(windows)]
+        clip_mic_circle(&win, mic_w);
+        return Ok(());
+    }
+
+    let url = WebviewUrl::App("mic.html".into());
+    let builder = WebviewWindowBuilder::new(&app, MIC_LABEL, url)
+        .title("Sonora Mic")
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .visible(true)
+        .shadow(false)
+        .inner_size(mic_w as f64, mic_h as f64);
+
+    // Clear the default WebView fill so only the circular FAB is visible.
+    #[allow(unused_mut)]
+    let mut builder = builder;
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        builder = builder.background_color(tauri::window::Color(0, 0, 0, 0));
+    }
+
+    let window = match builder.build() {
+        Ok(w) => w,
+        Err(e) => {
+            // Creation race: another call won — reuse it.
+            if let Some(win) = app.get_webview_window(MIC_LABEL) {
+                let _ = win.show();
+                return Ok(());
+            }
+            return Err(e.to_string());
+        }
+    };
+
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+    let _ = window.set_ignore_cursor_events(false);
+    #[cfg(windows)]
+    clip_mic_circle(&window, mic_w);
+    Ok(())
+}
+
+/// Clip the mic HWND to a circle so Windows can't paint a dark square behind the FAB.
+#[cfg(windows)]
+fn clip_mic_circle(window: &tauri::WebviewWindow, size_logical: u32) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{CreateEllipticRgn, SetWindowRgn};
+
+    let Ok(raw) = window.hwnd() else {
+        return;
+    };
+    // Tauri's HWND crate version may differ from ours — re-wrap by pointer.
+    let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let px = ((size_logical as f64) * scale).round() as i32;
+    if px <= 0 {
+        return;
+    }
+    unsafe {
+        let rgn = CreateEllipticRgn(0, 0, px, px);
+        // SetWindowRgn takes ownership of `rgn`.
+        let _ = SetWindowRgn(hwnd, Some(rgn), true);
+    }
+}
+
+#[tauri::command]
+pub async fn dictation_hide_mic(app: AppHandle) -> Result<(), String> {
+    // Destroy (don't just hide) so re-enabling never stacks orphans.
+    if let Some(win) = app.get_webview_window(MIC_LABEL) {
+        let _ = win.close();
     }
     Ok(())
 }

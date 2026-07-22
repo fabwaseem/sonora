@@ -8,6 +8,7 @@ import {
 import { apiFetch } from "@/lib/apiAccess";
 import {
   isHallucinationDelta,
+  languageForApp,
   readDictationPrefs,
   scrubDictationText,
   transcriptDelta,
@@ -128,6 +129,8 @@ class DictationController {
   private injectingUntil = 0;
   private dictionary: DictationDictionary = readDictionary();
   private flashTimer: number | null = null;
+  private sessionApp = "";
+  private sessionProcMs = 0;
 
   setBackendUrl(url: string) {
     this.backendUrl = url.replace(/\/$/, "");
@@ -157,15 +160,67 @@ class DictationController {
 
   updatePrefs(next: DictationPrefs) {
     const modelChanged = next.model !== this.prefs.model;
+    const micChanged =
+      next.floatingMic !== this.prefs.floatingMic ||
+      next.enabled !== this.prefs.enabled;
+    const autostartChanged =
+      next.startWithWindows !== this.prefs.startWithWindows;
     this.prefs = next;
     writeDictationPrefs(next);
     void this.syncHotkey();
     void invoke("dictation_set_close_to_tray", {
       enabled: next.closeToTray,
     }).catch(() => undefined);
+    if (autostartChanged) {
+      void invoke("dictation_set_autostart", {
+        enabled: next.startWithWindows,
+      }).catch(() => undefined);
+    }
+    if (micChanged) {
+      void this.syncFloatingMic();
+    }
     if (modelChanged || next.enabled) {
       void this.warmupAsr();
     }
+  }
+
+  private micSync: Promise<void> | null = null;
+
+  private async syncFloatingMic() {
+    // Serialize calls so concurrent init/prefs never race-create two FABs.
+    const prev = this.micSync;
+    const next = (async () => {
+      if (prev) await prev;
+      try {
+        if (this.prefs.floatingMic && this.prefs.enabled) {
+          await invoke("dictation_show_mic");
+        } else {
+          await invoke("dictation_hide_mic");
+        }
+      } catch {
+        /* optional */
+      }
+    })();
+    this.micSync = next;
+    await next;
+    if (this.micSync === next) this.micSync = null;
+  }
+
+  /** Sync registry autostart + floating mic after boot. */
+  async syncOsFeatures() {
+    try {
+      const on = await invoke<boolean>("dictation_get_autostart");
+      if (on !== this.prefs.startWithWindows) {
+        // Prefer OS truth on first read if user never set the pref explicitly
+        // after install — keep prefs as source of truth and push to OS.
+        await invoke("dictation_set_autostart", {
+          enabled: this.prefs.startWithWindows,
+        });
+      }
+    } catch {
+      /* ignore */
+    }
+    await this.syncFloatingMic();
   }
 
   /** Reload boost words / replacements after dictionary edits. */
@@ -187,6 +242,23 @@ class DictationController {
     this.unlistenTray = await listen("dictation://toggle", () => {
       void this.toggle();
     });
+    void listen("dictation://mic-hide", () => {
+      this.updatePrefs({ ...this.prefs, floatingMic: false });
+    });
+    void listen("dictation://open-main", () => {
+      void (async () => {
+        try {
+          const { getCurrentWindow } = await import("@tauri-apps/api/window");
+          const w = getCurrentWindow();
+          await w.unminimize();
+          await w.show();
+          await w.setFocus();
+        } catch {
+          /* ignore */
+        }
+      })();
+    });
+    void this.syncOsFeatures();
     // Prefetch Whisper so the first take isn't a cold load.
     void this.warmupAsr();
   }
@@ -209,6 +281,11 @@ class DictationController {
 
   async dispose() {
     await this.stop(false);
+    try {
+      await invoke("dictation_hide_mic");
+    } catch {
+      /* ignore */
+    }
     if (this.hotkeyRegistered) {
       try {
         await unregister(this.hotkeyRegistered);
@@ -327,14 +404,27 @@ class DictationController {
     this.dictionary = readDictionary();
     this.sessionStartedAt = Date.now();
     this.sessionInjected = "";
+    this.sessionApp = "";
+    this.sessionProcMs = 0;
     this.committed = "";
     this.lastFull = "";
     this.chunks = [];
     this.silenceSamples = 0;
     this.spokeInUtterance = false;
-    this.lockedLanguage = this.prefs.language?.trim() || null;
     this.speechFrames = 0;
     this.totalFrames = 0;
+
+    try {
+      const fg = await invoke<{ exe: string; title: string }>(
+        "dictation_foreground_app",
+      );
+      this.sessionApp = (fg.exe || fg.title || "").slice(0, 80);
+      this.lockedLanguage =
+        languageForApp(fg.exe || "", this.prefs) || null;
+    } catch {
+      this.lockedLanguage = this.prefs.language?.trim() || null;
+    }
+
     this.setStatus({
       phase: "listening",
       partial: "",
@@ -369,8 +459,15 @@ class DictationController {
       this.sampleRate = this.audioCtx.sampleRate;
       const source = this.audioCtx.createMediaStreamSource(this.stream);
       this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
-      const silenceNeed = Math.floor(this.sampleRate * 0.75);
-      const speechThresh = 0.022;
+      // Dual-threshold VAD with hangover (WebRTC-style energy gate).
+      const silenceSec =
+        this.prefs.silenceTimeoutSec > 0
+          ? this.prefs.silenceTimeoutSec
+          : 0.75;
+      const silenceNeed = Math.floor(this.sampleRate * silenceSec);
+      const speechOn = this.prefs.vadEnabled ? 0.024 : 0.018;
+      const speechOff = this.prefs.vadEnabled ? 0.014 : 0.012;
+      let inSpeech = false;
       this.processor.onaudioprocess = (ev) => {
         if (myGen !== this.gen) return;
         const input = ev.inputBuffer.getChannelData(0);
@@ -381,12 +478,18 @@ class DictationController {
         this.setStatus({ level: Math.min(1, rms * 4) });
 
         this.totalFrames += 1;
-        if (rms >= speechThresh) {
+        if (!inSpeech && rms >= speechOn) inSpeech = true;
+        if (inSpeech && rms < speechOff) {
+          /* stay in speech until hangover clears below */
+        }
+        if (rms >= (inSpeech ? speechOff : speechOn)) {
           this.speechFrames += 1;
           this.spokeInUtterance = true;
           this.silenceSamples = 0;
+          inSpeech = true;
         } else {
           this.silenceSamples += input.length;
+          if (this.silenceSamples >= silenceNeed) inSpeech = false;
           if (
             this.spokeInUtterance &&
             this.silenceSamples >= silenceNeed &&
@@ -402,9 +505,12 @@ class DictationController {
       this.processor.connect(mute);
       mute.connect(this.audioCtx.destination);
 
+      const tickMs = this.prefs.streamingPartials
+        ? Math.max(900, Math.floor(this.prefs.chunkMs * 0.65))
+        : this.prefs.chunkMs;
       this.chunkTimer = window.setInterval(() => {
         void this.tickTranscribe(false, myGen);
-      }, this.prefs.chunkMs);
+      }, tickMs);
 
       this.maxTimer = window.setTimeout(() => {
         void this.stop(true);
@@ -485,7 +591,6 @@ class DictationController {
     this.spokeInUtterance = false;
     this.speechFrames = 0;
     this.totalFrames = 0;
-    if (!this.prefs.language?.trim()) this.lockedLanguage = null;
     this.setStatus({ partial: "" });
   }
 
@@ -498,8 +603,14 @@ class DictationController {
     if (raw.length < this.sampleRate * minSec) return;
 
     const ratio = this.speechRatio();
-    if (!finalPass && ratio < 0.12) return;
-    if (finalPass && ratio < 0.05) return;
+    // VAD gate: skip Whisper on silent mid-ticks to save GPU.
+    if (this.prefs.vadEnabled) {
+      if (!finalPass && ratio < 0.14) return;
+      if (finalPass && ratio < 0.05) return;
+    } else {
+      if (!finalPass && ratio < 0.12) return;
+      if (finalPass && ratio < 0.05) return;
+    }
 
     this.transcribing = true;
     const t0 = performance.now();
@@ -511,32 +622,22 @@ class DictationController {
       if (gen !== this.gen) return;
 
       const blob = encodeWav(mono16, 16000);
-      const fd = new FormData();
-      fd.append("file", blob, "dictate.wav");
       const lang = this.lockedLanguage || this.prefs.language || "";
-      if (lang) fd.append("language", lang);
       const prompt = boostPrompt(this.dictionary.boostWords);
-      if (prompt) fd.append("prompt", prompt);
+      const buildFd = () => {
+        const fd = new FormData();
+        fd.append("file", blob, "dictate.wav");
+        if (lang) fd.append("language", lang);
+        if (prompt) fd.append("prompt", prompt);
+        return fd;
+      };
 
-      const res = await apiFetch(`${this.backendUrl}/api/asr/dictate`, {
-        method: "POST",
-        body: fd,
-      });
+      const useStream = this.prefs.streamingPartials;
+      const data = useStream
+        ? await this.dictateStream(buildFd, gen, ratio)
+        : await this.dictateOnce(buildFd());
       if (gen !== this.gen) return;
-      if (!res.ok) {
-        let msg = `Dictate failed (${res.status})`;
-        try {
-          const body = await res.text();
-          const parsed = JSON.parse(body) as { detail?: string };
-          if (parsed.detail) msg = parsed.detail;
-          else if (body.trim()) msg = body.slice(0, 200);
-        } catch {
-          /* keep default */
-        }
-        throw new Error(msg);
-      }
-      const data = (await res.json()) as { text?: string; language?: string };
-      if (gen !== this.gen) return;
+      if (!data) return;
       if (data.language && !this.lockedLanguage) {
         this.lockedLanguage = data.language;
       }
@@ -565,7 +666,7 @@ class DictationController {
         this.sessionInjected += delta;
       }
       if (text) this.lastFull = text;
-      void t0; // proc timing reserved for history on stop
+      this.sessionProcMs += Math.max(0, Math.round(performance.now() - t0));
     } catch (err) {
       if (gen !== this.gen) return;
       const rawMsg = err instanceof Error ? err.message : String(err);
@@ -583,6 +684,99 @@ class DictationController {
         this.setStatus({ phase: "listening" });
       }
     }
+  }
+
+  private async dictateOnce(
+    fd: FormData,
+  ): Promise<{ text?: string; language?: string } | null> {
+    const res = await apiFetch(`${this.backendUrl}/api/asr/dictate`, {
+      method: "POST",
+      body: fd,
+    });
+    if (!res.ok) {
+      let msg = `Dictate failed (${res.status})`;
+      try {
+        const body = await res.text();
+        const parsed = JSON.parse(body) as { detail?: string };
+        if (parsed.detail) msg = parsed.detail;
+        else if (body.trim()) msg = body.slice(0, 200);
+      } catch {
+        /* keep default */
+      }
+      throw new Error(msg);
+    }
+    return (await res.json()) as { text?: string; language?: string };
+  }
+
+  /** SSE token/prefix partials — updates overlay live, returns final text. */
+  private async dictateStream(
+    buildFd: () => FormData,
+    gen: number,
+    ratio: number,
+  ): Promise<{ text?: string; language?: string } | null> {
+    const res = await apiFetch(`${this.backendUrl}/api/asr/dictate/stream`, {
+      method: "POST",
+      body: buildFd(),
+      headers: { Accept: "text/event-stream" },
+    });
+    if (!res.ok || !res.body) {
+      // Fall back to single-shot if stream route is unavailable.
+      return this.dictateOnce(buildFd());
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let latest: { text?: string; language?: string } | null = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (gen !== this.gen) {
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore */
+        }
+        return null;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() ?? "";
+      for (const block of parts) {
+        const line = block
+          .split("\n")
+          .find((l) => l.startsWith("data:"));
+        if (!line) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const evt = JSON.parse(payload) as {
+            text?: string;
+            language?: string;
+            error?: string;
+          };
+          if (evt.error) throw new Error(evt.error);
+          latest = { text: evt.text ?? "", language: evt.language };
+          const preview = scrubDictationText(
+            polishTranscript((evt.text ?? "").trim(), {
+              removeFillers: this.prefs.removeFillers,
+              spokenCommands: this.prefs.spokenCommands,
+              autoPunctuation: this.prefs.autoPunctuation,
+              autoCapitalize: this.prefs.autoCapitalize,
+              dictionary: this.dictionary,
+              speechRatio: ratio,
+            }),
+            ratio,
+          );
+          if (preview) this.setStatus({ partial: preview });
+        } catch (e) {
+          if (e instanceof SyntaxError) continue;
+          throw e;
+        }
+      }
+    }
+    return latest;
   }
 
   async stop(injectFinal: boolean) {
@@ -624,9 +818,9 @@ class DictationController {
         durationMs,
         words,
         wpm: durationMs > 0 ? Math.round(words / (durationMs / 60000)) : 0,
-        app: "",
+        app: this.sessionApp,
         engine: this.prefs.model || "asr",
-        procMs: 0,
+        procMs: this.sessionProcMs,
         status: "injected",
       });
       notifyStoreChanged();
@@ -678,6 +872,7 @@ class DictationController {
     this.chunks = [];
     this.sessionInjected = "";
     this.committed = "";
+    this.sessionProcMs = 0;
   }
 }
 

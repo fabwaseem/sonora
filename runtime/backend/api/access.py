@@ -169,6 +169,11 @@ def build_catalog(base_url: str) -> list[RouteGroup]:
                 },
                 {
                     "method": "POST",
+                    "path": "/api/asr/dictate/stream",
+                    "summary": "Streaming dictation partials (SSE)",
+                },
+                {
+                    "method": "POST",
                     "path": "/api/asr/transcribe/cancel",
                     "summary": "Cancel transcription",
                 },
@@ -363,6 +368,19 @@ def build_examples(base_url: str, api_key: str | None) -> list[RouteExample]:
             curl=(
                 f'curl -s -X POST "{api}/asr/dictate" \\\n'
                 f"  {auth} \\\n"
+                f'  -F "file=@clip.wav" \\\n'
+                f'  -F "language=en"'
+            ),
+        ),
+        RouteExample(
+            title="Stream dictation partials",
+            method="POST",
+            path="/api/asr/dictate/stream",
+            description="SSE token/prefix partials for live overlay updates.",
+            curl=(
+                f'curl -s -N -X POST "{api}/asr/dictate/stream" \\\n'
+                f"  {auth} \\\n"
+                f'  -H "Accept: text/event-stream" \\\n'
                 f'  -F "file=@clip.wav" \\\n'
                 f'  -F "language=en"'
             ),

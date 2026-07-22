@@ -11,6 +11,7 @@ import { AnimatePresence } from "motion/react";
 import { ApiSettingsPanel } from "@/components/ApiSettingsPanel";
 import { Button } from "@/components/ui/button";
 import { StudioFade } from "@/components/ui/studio-fade";
+import { Switch } from "@/components/ui/switch";
 import { dictation } from "@/lib/dictation";
 import { type DictationPrefs } from "@/lib/dictationPrefs";
 import { checkForAppUpdate } from "@/lib/updater";
@@ -166,25 +167,11 @@ export function SettingsScreen({ backendUrl }: SettingsScreenProps) {
                       dictation hotkey stays available.
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={prefs.closeToTray}
-                    onClick={() => patch({ closeToTray: !prefs.closeToTray })}
-                    className={cn(
-                      "relative h-7 w-12 shrink-0 rounded-full border transition-colors",
-                      prefs.closeToTray
-                        ? "border-[var(--color-accent)]/50 bg-[var(--color-accent)]"
-                        : "border-[var(--color-border)] bg-[var(--color-surface-2)]",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform",
-                        prefs.closeToTray && "translate-x-5",
-                      )}
-                    />
-                  </button>
+                  <Switch
+                    checked={prefs.closeToTray}
+                    onCheckedChange={(v) => patch({ closeToTray: v })}
+                    aria-label="Keep running in tray on close"
+                  />
                 </label>
               </div>
             </StudioFade>

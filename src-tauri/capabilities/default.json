@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for main + dictation overlay",
-  "windows": ["main", "dictation-overlay"],
+  "windows": ["main", "dictation-overlay", "dictation-mic"],
   "permissions": [
     "core:default",
     "core:window:allow-close",
@@ -19,6 +19,8 @@
     "core:window:allow-set-ignore-cursor-events",
     "core:window:allow-set-always-on-top",
     "core:window:allow-set-skip-taskbar",
+    "core:window:allow-set-background-color",
+    "core:menu:default",
     "core:webview:allow-create-webview-window",
     "core:event:default",
     "opener:default",

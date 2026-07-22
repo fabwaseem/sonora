@@ -1,7 +1,13 @@
 /** Preferences for global voice typing (dictation). */
 
 export type DictationMode = "toggle" | "ptt";
-export type InjectMethod = "auto" | "unicode" | "clipboard";
+export type InjectMethod = "auto" | "uia" | "unicode" | "clipboard";
+
+export interface AppLanguageProfile {
+  /** Process exe name, e.g. "Code.exe" (case-insensitive) */
+  exe: string;
+  language: string;
+}
 
 export interface DictationPrefs {
   enabled: boolean;
@@ -21,13 +27,23 @@ export interface DictationPrefs {
   removeFillers: boolean;
   /** Boundary-safe "new line" / "new paragraph" / "bullet point" */
   spokenCommands: boolean;
-  /** Seconds of silence before auto-stop (0 = off) */
+  /** Seconds of silence before sealing an utterance (0 = ~0.75s default) */
   silenceTimeoutSec: number;
   /** Max seconds per session */
   maxSeconds: number;
   /** How often to re-transcribe while speaking (ms) */
   chunkMs: number;
   closeToTray: boolean;
+  /** Launch Sonora when Windows signs in */
+  startWithWindows: boolean;
+  /** Always-on-top floating mic button */
+  floatingMic: boolean;
+  /** Gate Whisper with energy VAD (skip silent chunks) */
+  vadEnabled: boolean;
+  /** Stream token partials to the overlay while dictating */
+  streamingPartials: boolean;
+  /** Per-process language overrides */
+  appLanguageProfiles: AppLanguageProfile[];
 }
 
 const KEY = "vs.dictation.prefs";
@@ -45,10 +61,15 @@ export const DEFAULT_DICTATION_PREFS: DictationPrefs = {
   autoCapitalize: true,
   removeFillers: true,
   spokenCommands: true,
-  silenceTimeoutSec: 0,
+  silenceTimeoutSec: 0.75,
   maxSeconds: 60,
   chunkMs: 2000,
   closeToTray: true,
+  startWithWindows: false,
+  floatingMic: false,
+  vadEnabled: true,
+  streamingPartials: true,
+  appLanguageProfiles: [],
 };
 
 export function readDictationPrefs(): DictationPrefs {
@@ -56,7 +77,21 @@ export function readDictationPrefs(): DictationPrefs {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_DICTATION_PREFS };
     const parsed = JSON.parse(raw) as Partial<DictationPrefs>;
-    return { ...DEFAULT_DICTATION_PREFS, ...parsed };
+    const profiles = Array.isArray(parsed.appLanguageProfiles)
+      ? parsed.appLanguageProfiles
+          .filter((p) => p && typeof p.exe === "string" && typeof p.language === "string")
+          .map((p) => ({
+            exe: String(p.exe).trim(),
+            language: String(p.language).trim(),
+          }))
+          .filter((p) => p.exe)
+          .slice(0, 50)
+      : [];
+    return {
+      ...DEFAULT_DICTATION_PREFS,
+      ...parsed,
+      appLanguageProfiles: profiles,
+    };
   } catch {
     return { ...DEFAULT_DICTATION_PREFS };
   }
@@ -68,6 +103,23 @@ export function writeDictationPrefs(prefs: DictationPrefs): void {
   } catch {
     /* ignore */
   }
+}
+
+/** Resolve language for the focused process, falling back to global pref. */
+export function languageForApp(
+  exe: string,
+  prefs: DictationPrefs,
+): string {
+  const needle = exe.trim().toLowerCase();
+  if (!needle) return prefs.language || "";
+  const base = needle.replace(/\.exe$/i, "");
+  const hit = prefs.appLanguageProfiles.find((p) => {
+    const pe = p.exe.trim().toLowerCase();
+    if (!pe) return false;
+    const peBase = pe.replace(/\.exe$/i, "");
+    return pe === needle || peBase === base || pe === base || peBase === needle;
+  });
+  return (hit?.language || prefs.language || "").trim();
 }
 
 /** Spoken punctuation → symbols (applied before inject). */

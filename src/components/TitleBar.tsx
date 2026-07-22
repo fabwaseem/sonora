@@ -1,7 +1,12 @@
 import { Minus, SidebarSimple, Square, X } from "@phosphor-icons/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Button } from "@/components/ui/button";
+import { studioRailTransition } from "@/lib/studioMotion";
 import { cn } from "@/lib/utils";
+
+/** Button (32) + gap before logo (8). */
+const SHOW_SLOT = 40;
 
 interface TitleBarProps {
   className?: string;
@@ -16,6 +21,8 @@ export function TitleBar({
   onShowSidebar,
 }: TitleBarProps) {
   const win = getCurrentWindow();
+  const reduce = useReducedMotion() ?? false;
+  const transition = reduce ? { duration: 0.01 } : studioRailTransition;
 
   return (
     <div
@@ -26,21 +33,39 @@ export function TitleBar({
       data-tauri-drag-region
     >
       <div
-        className="flex items-center gap-2 pl-0.5"
+        className="flex min-w-0 items-center overflow-hidden pl-0.5"
         data-tauri-drag-region
       >
-        {showSidebarButton ? (
-          <button
-            type="button"
-            onClick={onShowSidebar}
-            title="Show sidebar"
-            aria-label="Show sidebar"
-            className="pointer-events-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)]"
-          >
-            <SidebarSimple size={16} weight="bold" />
-          </button>
-        ) : null}
-        <div
+        <AnimatePresence initial={false}>
+          {showSidebarButton ? (
+            <motion.div
+              key="show-sidebar-slot"
+              initial={reduce ? false : { width: 0, opacity: 0, x: -14 }}
+              animate={{ width: SHOW_SLOT, opacity: 1, x: 0 }}
+              exit={
+                reduce
+                  ? { width: 0, opacity: 0 }
+                  : { width: 0, opacity: 0, x: -14 }
+              }
+              transition={transition}
+              className="overflow-hidden"
+            >
+              <button
+                type="button"
+                onClick={onShowSidebar}
+                title="Show sidebar"
+                aria-label="Show sidebar"
+                className="pointer-events-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--color-muted)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)]"
+              >
+                <SidebarSimple size={16} weight="bold" />
+              </button>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+
+        <motion.div
+          layout
+          transition={transition}
           className="pointer-events-none flex items-center gap-2.5"
           data-tauri-drag-region
         >
@@ -60,7 +85,7 @@ export function TitleBar({
               Studio
             </span>
           </div>
-        </div>
+        </motion.div>
       </div>
 
       <div className="flex items-center gap-0.5">

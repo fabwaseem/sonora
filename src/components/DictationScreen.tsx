@@ -646,10 +646,33 @@ export function DictationScreen({
                   patch({ injectMethod: v as DictationPrefs["injectMethod"] })
                 }
                 options={[
-                  { value: "auto", label: "Auto (recommended)" },
+                  { value: "auto", label: "Auto (UIA → type → paste)" },
+                  { value: "uia", label: "UI Automation ValuePattern" },
                   { value: "unicode", label: "Type characters" },
                   { value: "clipboard", label: "Clipboard paste" },
                 ]}
+              />
+            </label>
+
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                Silence timeout (seconds)
+              </span>
+              <input
+                type="number"
+                min={0.35}
+                max={3}
+                step={0.05}
+                value={prefs.silenceTimeoutSec}
+                onChange={(e) =>
+                  patch({
+                    silenceTimeoutSec: Math.min(
+                      3,
+                      Math.max(0.35, Number(e.target.value) || 0.75),
+                    ),
+                  })
+                }
+                className="w-full rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-2.5 text-[13px] text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]/50"
               />
             </label>
 
@@ -660,6 +683,11 @@ export function DictationScreen({
                 ["spokenCommands", "Spoken commands (new line / paragraph)"],
                 ["autoPunctuation", "Spoken punctuation (period, comma…)"],
                 ["autoCapitalize", "Auto-capitalize"],
+                ["vadEnabled", "Speech VAD (skip silent GPU work)"],
+                ["streamingPartials", "Streaming ASR partials"],
+                ["floatingMic", "Floating mic button"],
+                ["startWithWindows", "Start with Windows"],
+                ["closeToTray", "Close to tray"],
               ] as const
             ).map(([key, label]) => (
               <label
@@ -674,6 +702,83 @@ export function DictationScreen({
                 />
               </label>
             ))}
+
+            <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] p-3.5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-[13px] text-[var(--color-fg)]">
+                  Per-app language profiles
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    patch({
+                      appLanguageProfiles: [
+                        ...prefs.appLanguageProfiles,
+                        { exe: "", language: prefs.language || "en" },
+                      ].slice(0, 50),
+                    })
+                  }
+                >
+                  <Plus className="size-4" />
+                  Add
+                </Button>
+              </div>
+              <p className="mb-3 text-[11px] text-[var(--color-muted)]">
+                Match by process name (e.g. Code.exe). Overrides the global
+                language when that app is focused.
+              </p>
+              {prefs.appLanguageProfiles.length === 0 ? (
+                <p className="text-[12px] text-[var(--color-faint)]">
+                  No profiles yet.
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {prefs.appLanguageProfiles.map((p, i) => (
+                    <li
+                      key={`${p.exe}-${i}`}
+                      className="flex flex-wrap items-center gap-2"
+                    >
+                      <input
+                        value={p.exe}
+                        placeholder="App.exe"
+                        onChange={(e) => {
+                          const next = [...prefs.appLanguageProfiles];
+                          next[i] = { ...p, exe: e.target.value };
+                          patch({ appLanguageProfiles: next });
+                        }}
+                        className="min-w-[8rem] flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-[12px] outline-none"
+                      />
+                      <Select
+                        value={p.language}
+                        shape="soft"
+                        onChange={(v) => {
+                          const next = [...prefs.appLanguageProfiles];
+                          next[i] = { ...p, language: v };
+                          patch({ appLanguageProfiles: next });
+                        }}
+                        options={langOptions}
+                      />
+                      <button
+                        type="button"
+                        title="Remove profile"
+                        className="rounded-lg p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
+                        onClick={() =>
+                          patch({
+                            appLanguageProfiles: prefs.appLanguageProfiles.filter(
+                              (_, j) => j !== i,
+                            ),
+                          })
+                        }
+                      >
+                        <Trash className="size-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </StudioFade>
         ) : null}
         </AnimatePresence>

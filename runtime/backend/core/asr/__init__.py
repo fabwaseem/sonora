@@ -85,5 +85,13 @@ class AsrEngine(abc.ABC):
         """UI language options as [{"code","label"}]. Empty when unknown."""
         return []
 
+    def transcribe_stream(self, req: AsrRequest):
+        """Yield progressive AsrResult updates (token or prefix partials).
+
+        Default: single final result from `transcribe()`. Engines may override
+        for true token streaming.
+        """
+        yield self.transcribe(req)
+
 
 __all__ = ["AsrEngine", "AsrRequest", "AsrResult", "AsrSegment"]

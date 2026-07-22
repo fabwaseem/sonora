@@ -18,6 +18,7 @@ export default defineConfig(async () => ({
       input: {
         main: path.resolve(__dirname, "index.html"),
         overlay: path.resolve(__dirname, "overlay.html"),
+        mic: path.resolve(__dirname, "mic.html"),
       },
     },
   },

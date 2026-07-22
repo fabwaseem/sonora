@@ -8,12 +8,14 @@ drive the shared ModelDownloader — same UX as TTS weight jobs.
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ..core.exceptions import TranscriptionCancelled
@@ -86,6 +88,52 @@ def dictate(
         except OSError:
             pass
     return AsrTranscribeResponse(**result.__dict__)
+
+
+@router.post("/api/asr/dictate/stream")
+def dictate_stream(
+    file: UploadFile = File(...),
+    language: str | None = Form(None),
+    prompt: str | None = Form(None),
+    svc=Depends(get_asr_service),
+) -> StreamingResponse:
+    """SSE token/prefix partials for live dictation overlay."""
+    suffix = Path(file.filename or "clip.wav").suffix or ".wav"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp_path = tmp.name
+        shutil.copyfileobj(file.file, tmp)
+
+    def event_gen():
+        try:
+            for result in svc.dictate_stream_file(
+                tmp_path, language=language, prompt=prompt
+            ):
+                payload = {
+                    "text": result.text,
+                    "language": result.language,
+                    "inference_ms": result.inference_ms,
+                }
+                yield f"data: {json.dumps(payload)}\n\n"
+            yield "data: [DONE]\n\n"
+        except TranscriptionCancelled:
+            yield f"data: {json.dumps({'error': 'cancelled'})}\n\n"
+        except Exception as exc:  # noqa: BLE001
+            log.exception("dictate stream failed")
+            yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+        finally:
+            try:
+                Path(tmp_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/api/asr/transcribe", response_model=AsrTranscribeResponse)

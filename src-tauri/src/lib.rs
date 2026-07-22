@@ -30,10 +30,15 @@ pub fn run() {
             backend::save_download_file,
             backend::download_model,
             dictation::dictation_focus_info,
+            dictation::dictation_foreground_app,
             dictation::dictation_inject_text,
             dictation::dictation_foreground_monitor,
             dictation::dictation_show_overlay,
             dictation::dictation_hide_overlay,
+            dictation::dictation_show_mic,
+            dictation::dictation_hide_mic,
+            dictation::dictation_get_autostart,
+            dictation::dictation_set_autostart,
             dictation::dictation_set_close_to_tray,
         ])
         .setup(|app| {

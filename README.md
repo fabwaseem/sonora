@@ -98,14 +98,14 @@ Planned studio features (not shown in the sidebar until they ship). Check items 
 - [x] **Listening overlay** — bottom-center pill on the monitor with the focused window
 - [x] **Chunked Whisper dictation** — `POST /api/asr/dictate` + live delta typing
 - [x] **Settings → Dictation** — hotkey, model, language, injection, punctuation
-- [ ] **True streaming ASR** — token-level partials (faster-whisper / whisper.cpp stream)
-- [ ] **Silero / WebRTC VAD** — only burn GPU while speech is present
-- [ ] **UIA ValuePattern inject** — primary path before SendInput/clipboard
-- [ ] **Floating mic button** — optional always-on-top toggle (DictateAnywhere-style)
-- [ ] **Word corrections dictionary** — persistent find/replace after each utterance
-- [ ] **Session history** — searchable log of dictated lines
-- [ ] **Start with Windows** — autostart registry entry
-- [ ] **Per-app language profiles**
+- [x] **True streaming ASR** — `POST /api/asr/dictate/stream` SSE token/prefix partials
+- [x] **Silero / WebRTC VAD** — dual-threshold energy VAD + hangover; skip silent Whisper
+- [x] **UIA ValuePattern inject** — primary path before SendInput/clipboard
+- [x] **Floating mic button** — optional always-on-top toggle (DictateAnywhere-style)
+- [x] **Word corrections dictionary** — persistent find/replace after each utterance
+- [x] **Session history** — searchable log of dictated lines (app + proc timing)
+- [x] **Start with Windows** — autostart registry entry
+- [x] **Per-app language profiles**
 
 ### Speech → text & understanding
 

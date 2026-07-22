@@ -228,6 +228,92 @@ class AsrService:
         finally:
             self._end_job()
 
+    def dictate_stream_file(
+        self,
+        path: str,
+        language: str | None = None,
+        prompt: str | None = None,
+    ):
+        """Yield progressive dictate results (SSE / live overlay)."""
+        self._begin_job()
+        try:
+            prev = self._max_duration_sec
+            self._max_duration_sec = min(prev, 30.0)
+            try:
+                yield from self._dictate_stream_body(path, language=language, prompt=prompt)
+            finally:
+                self._max_duration_sec = prev
+        finally:
+            self._end_job()
+
+    def _dictate_stream_body(
+        self,
+        path: str,
+        language: str | None = None,
+        prompt: str | None = None,
+    ):
+        p = Path(path)
+        ext = p.suffix.lower()
+        if ext not in ALLOWED_EXT:
+            raise BackendError(
+                f"unsupported media format '{ext}'",
+                code="audio_invalid",
+                http_status=400,
+            )
+        if not self.engine.downloaded():
+            raise BackendError(
+                "speech-to-text weights are not downloaded",
+                code="asr_unavailable",
+                http_status=503,
+            )
+        self._raise_if_cancelled()
+        wav = load_mono_16k(p, cancel_check=self._raise_if_cancelled)
+        duration = len(wav) / float(_SAMPLE_RATE)
+        if duration > self._max_duration_sec:
+            raise BackendError(
+                f"media is {duration:.0f}s; limit is {self._max_duration_sec:.0f}s",
+                code="audio_invalid",
+                http_status=400,
+            )
+        if not self.engine.is_loaded():
+            self._raise_if_cancelled()
+            self.engine.load()
+
+        import soundfile as sf
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp_path = tmp.name
+        try:
+            sf.write(tmp_path, wav, _SAMPLE_RATE)
+            req = AsrRequest(
+                audio_path=tmp_path,
+                language=language,
+                timestamps=False,
+                dictate=True,
+                prompt=prompt,
+            )
+            with self._gate.exclusive():
+                for res in self.engine.transcribe_stream(req):
+                    self._raise_if_cancelled()
+                    segments = [
+                        {"start": s.start, "end": s.end, "text": s.text}
+                        for s in res.segments
+                    ]
+                    yield TranscribeResult(
+                        text=res.text,
+                        language=res.language,
+                        duration_sec=res.duration_sec,
+                        inference_ms=res.inference_ms,
+                        cache_hash="",
+                        cache_hit=False,
+                        segments=segments,
+                    )
+        finally:
+            try:
+                Path(tmp_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def transcribe_file(
         self,
         path: str,
