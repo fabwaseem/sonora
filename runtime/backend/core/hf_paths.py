@@ -77,6 +77,8 @@ def configure_hf_cache(models_dir: Path | str) -> Path:
     # Force copy/move cache mode so downloads don't die with WinError 1314.
     os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
     os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+    # Xet CDN can hang mid-download on some Windows setups; prefer HTTP.
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     _force_windows_hf_copy_cache(models_path)
 
     # Some libraries inspect XDG_CACHE_HOME too. Point it at our

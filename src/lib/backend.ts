@@ -167,6 +167,7 @@ export const INSTALLABLE = new Set([
   "omnivoice",
   "voxcpm",
   "qwen",
+  "xtts",
 ]);
 
 /** Engines whose weights are fetched via POST /api/engines/{name}/download. */
@@ -177,6 +178,7 @@ export const DOWNLOADABLE = new Set([
   "omnivoice",
   "voxcpm",
   "qwen",
+  "xtts",
 ]);
 
 /** Speech-to-text Whisper sizes (not shown in the TTS model manager). */
@@ -265,6 +267,7 @@ export const DELETABLE = new Set([
   "voxcpm",
   "qwen",
   "chatterbox",
+  "xtts",
   "whisper",
   "whisper-tiny",
   "whisper-small",
@@ -280,6 +283,7 @@ export const MODEL_SIZE_LABEL: Record<string, string> = {
   voxcpm: "~5 GB",
   qwen: "~4.5 GB",
   chatterbox: "~3.2 GB",
+  xtts: "~5.7 GB",
   whisper: "~1.6 GB",
   "whisper-tiny": "~150 MB",
   "whisper-small": "~1.0 GB",

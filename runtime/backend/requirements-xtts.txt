@@ -1,0 +1,17 @@
+# XTTS-v2 runs in an ISOLATED venv (backend/venv-xtts).
+# Coqui's transformers / torch pins conflict with the main Sonora venv
+# (VibeVoice transformers==4.51.3) and other engine venvs.
+# torch is installed separately with the right CUDA wheel by studio.py.
+#
+# Package: community-maintained coqui-tts fork (Coqui AI shut down; fork
+# keeps XTTS-v2 working on current Python/PyTorch).
+#
+# CRITICAL: transformers>=5.1 removed `isin_mps_friendly`, which XTTS still
+# imports from transformers.pytorch_utils. Keep the 5.0.x line until coqui-tts
+# ships a fix (idiap/coqui-ai-TTS#558).
+# [codec] pulls torchcodec — required by coqui-tts on PyTorch >= 2.9.
+coqui-tts[codec]>=0.27.0
+transformers>=5.0.0,<5.1.0
+soundfile>=0.12.1
+# Sentence splitting for XTTS (Urdu-FT tokenizer uses Spacy sentencizer).
+spacy>=3.7.0

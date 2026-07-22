@@ -293,6 +293,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         voxcpm_model_id=settings.voxcpm_model_id,
         voxcpm_inference_timesteps=settings.voxcpm_inference_timesteps,
         qwen_model_id=settings.qwen_model_id,
+        xtts_model_id=settings.xtts_model_id,
+        xtts_default_language_id=settings.xtts_default_language_id,
     )
 
     # Wire each engine's built-in voice catalog into the registry so
@@ -357,6 +359,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "omnivoice": EngineEnvInstaller("install-omnivoice"),
         "voxcpm": EngineEnvInstaller("install-voxcpm"),
         "qwen": EngineEnvInstaller("install-qwen"),
+        "xtts": EngineEnvInstaller("install-xtts"),
     }
     app.state.model_downloader = ModelDownloader()
     # asr_service so Whisper's weights are deletable too — it's absent from
@@ -372,6 +375,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "omnivoice": EngineEnvUninstaller("omnivoice", em=engine_manager),
         "voxcpm": EngineEnvUninstaller("voxcpm", em=engine_manager),
         "qwen": EngineEnvUninstaller("qwen", em=engine_manager),
+        "xtts": EngineEnvUninstaller("xtts", em=engine_manager),
     }
     # ---- routers
     app.include_router(health_router)

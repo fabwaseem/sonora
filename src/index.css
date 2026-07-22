@@ -10,6 +10,63 @@
   --font-display: "Manrope", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 
+  /* Speech editors — web fonts + OS fallbacks (works offline). */
+  --font-speech: "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --font-speech-urdu:
+    "Noto Nastaliq Urdu", "Urdu Typesetting", "ALM Naskh", "Noto Naskh Arabic",
+    "Segoe UI", Tahoma, sans-serif;
+  --font-speech-arabic:
+    "Noto Naskh Arabic", "Segoe UI", "Traditional Arabic", "Arabic Typesetting",
+    "Geeza Pro", Tahoma, sans-serif;
+  --font-speech-hebrew:
+    "Noto Sans Hebrew", "Segoe UI", "Arial Hebrew", "David Sans", "Tahoma",
+    sans-serif;
+  --font-speech-cjk:
+    "PingFang SC", "Hiragino Sans", "Hiragino Kaku Gothic ProN",
+    "Noto Sans CJK JP", "Noto Sans CJK SC", "Microsoft YaHei", "Malgun Gothic",
+    "Yu Gothic", "Segoe UI", sans-serif;
+  --font-speech-devanagari:
+    "Noto Sans Devanagari", "Nirmala UI", "Mangal", "Kohinoor Devanagari",
+    "Segoe UI", sans-serif;
+  --font-speech-bengali:
+    "Noto Sans Bengali", "Nirmala UI", "Vrinda", "Kohinoor Bangla", sans-serif;
+  --font-speech-gurmukhi:
+    "Noto Sans Gurmukhi", "Nirmala UI", "Raavi", "Kohinoor Gurmukhi",
+    sans-serif;
+  --font-speech-gujarati:
+    "Noto Sans Gujarati", "Nirmala UI", "Shruti", "Kohinoor Gujarati",
+    sans-serif;
+  --font-speech-oriya:
+    "Noto Sans Oriya", "Nirmala UI", "Kalinga", sans-serif;
+  --font-speech-tamil:
+    "Noto Sans Tamil", "Nirmala UI", "Latha", "Tamil MN", sans-serif;
+  --font-speech-telugu:
+    "Noto Sans Telugu", "Nirmala UI", "Gautami", "Telugu MN", sans-serif;
+  --font-speech-kannada:
+    "Noto Sans Kannada", "Nirmala UI", "Tunga", "Kannada MN", sans-serif;
+  --font-speech-malayalam:
+    "Noto Sans Malayalam", "Nirmala UI", "Kartika", "Malayalam MN", sans-serif;
+  --font-speech-sinhala:
+    "Noto Sans Sinhala", "Iskoola Pota", "Sinhala MN", sans-serif;
+  --font-speech-thai:
+    "Noto Sans Thai", "Thonburi", "Leelawadee UI", "Tahoma", sans-serif;
+  --font-speech-lao:
+    "Noto Sans Lao", "Lao MN", "DokChampa", sans-serif;
+  --font-speech-khmer:
+    "Noto Sans Khmer", "Khmer UI", "Khmer MN", sans-serif;
+  --font-speech-myanmar:
+    "Noto Sans Myanmar", "Myanmar Text", "Myanmar MN", sans-serif;
+  --font-speech-ethiopic:
+    "Noto Sans Ethiopic", "Kefa", "Nyala", sans-serif;
+  --font-speech-armenian:
+    "Noto Sans Armenian", "Sylfaen", "Mshtakan", sans-serif;
+  --font-speech-georgian:
+    "Noto Sans Georgian", "Sylfaen", sans-serif;
+  --font-speech-greek:
+    "Noto Sans", "Manrope", "Segoe UI", sans-serif;
+  --font-speech-cyrillic:
+    "Manrope", "Segoe UI", "Noto Sans", sans-serif;
+
   --color-bg: #000000;
   --color-surface: #121214;
   --color-surface-2: #1a1a1e;
@@ -1492,4 +1549,145 @@ body {
     transform: none;
     opacity: 0.75;
   }
+}
+
+/* —— Speech / transcript typography (TTS + STT content fields) —— */
+.speech-text {
+  font-family: var(--font-speech);
+  line-height: 1.65;
+  font-synthesis: none;
+}
+
+.speech-text--urdu {
+  font-family: var(--font-speech-urdu);
+  /* Nastaliq needs generous leading and a touch more size */
+  line-height: 2.2;
+  font-size: 1.12em;
+}
+
+.speech-text--arabic {
+  font-family: var(--font-speech-arabic);
+  line-height: 1.95;
+  font-size: 1.06em;
+}
+
+.speech-text--hebrew {
+  font-family: var(--font-speech-hebrew);
+  line-height: 1.8;
+  font-size: 1.04em;
+}
+
+.speech-text--cjk {
+  font-family: var(--font-speech-cjk);
+  line-height: 1.8;
+}
+
+.speech-text--devanagari {
+  font-family: var(--font-speech-devanagari);
+  line-height: 1.85;
+  font-size: 1.06em;
+}
+
+.speech-text--bengali {
+  font-family: var(--font-speech-bengali);
+  line-height: 1.9;
+  font-size: 1.06em;
+}
+
+.speech-text--gurmukhi {
+  font-family: var(--font-speech-gurmukhi);
+  line-height: 1.85;
+  font-size: 1.05em;
+}
+
+.speech-text--gujarati {
+  font-family: var(--font-speech-gujarati);
+  line-height: 1.85;
+  font-size: 1.05em;
+}
+
+.speech-text--oriya {
+  font-family: var(--font-speech-oriya);
+  line-height: 1.85;
+  font-size: 1.05em;
+}
+
+.speech-text--tamil {
+  font-family: var(--font-speech-tamil);
+  line-height: 1.85;
+  font-size: 1.05em;
+}
+
+.speech-text--telugu {
+  font-family: var(--font-speech-telugu);
+  line-height: 1.9;
+  font-size: 1.05em;
+}
+
+.speech-text--kannada {
+  font-family: var(--font-speech-kannada);
+  line-height: 1.9;
+  font-size: 1.05em;
+}
+
+.speech-text--malayalam {
+  font-family: var(--font-speech-malayalam);
+  line-height: 1.9;
+  font-size: 1.05em;
+}
+
+.speech-text--sinhala {
+  font-family: var(--font-speech-sinhala);
+  line-height: 1.9;
+  font-size: 1.05em;
+}
+
+.speech-text--thai {
+  font-family: var(--font-speech-thai);
+  line-height: 1.85;
+  font-size: 1.05em;
+}
+
+.speech-text--lao {
+  font-family: var(--font-speech-lao);
+  line-height: 1.85;
+  font-size: 1.05em;
+}
+
+.speech-text--khmer {
+  font-family: var(--font-speech-khmer);
+  line-height: 1.95;
+  font-size: 1.05em;
+}
+
+.speech-text--myanmar {
+  font-family: var(--font-speech-myanmar);
+  line-height: 1.95;
+  font-size: 1.05em;
+}
+
+.speech-text--ethiopic {
+  font-family: var(--font-speech-ethiopic);
+  line-height: 1.85;
+  font-size: 1.05em;
+}
+
+.speech-text--armenian {
+  font-family: var(--font-speech-armenian);
+  line-height: 1.75;
+}
+
+.speech-text--georgian {
+  font-family: var(--font-speech-georgian);
+  line-height: 1.75;
+}
+
+.speech-text--greek {
+  font-family: var(--font-speech-greek);
+  line-height: 1.7;
+}
+
+.speech-text--cyrillic {
+  font-family: var(--font-speech-cyrillic);
+  line-height: 1.65;
 }

@@ -22,6 +22,7 @@ from .engines.omnivoice_engine import OmniVoiceEngine
 from .engines.vibevoice_engine import VibeVoiceEngine
 from .engines.voxcpm_engine import VoxCPMEngine
 from .engines.qwen_engine import QwenEngine
+from .engines.xtts_engine import XttsEngine
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +71,8 @@ class EngineManager:
         voxcpm_model_id: str = "openbmb/VoxCPM2",
         voxcpm_inference_timesteps: int = 10,
         qwen_model_id: str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        xtts_model_id: str = "suhaibrashid17/XTTS-v2-Urdu-FT",
+        xtts_default_language_id: str = "en",
         state_dir: Path | None = None,
     ) -> None:
         self._voices_dir = Path(voices_dir)
@@ -108,6 +111,11 @@ class EngineManager:
             "qwen": QwenEngine(
                 model_id=qwen_model_id,
                 device_request=device_request,
+            ),
+            "xtts": XttsEngine(
+                model_id=xtts_model_id,
+                device_request=device_request,
+                default_language_id=xtts_default_language_id,
             ),
         }
 

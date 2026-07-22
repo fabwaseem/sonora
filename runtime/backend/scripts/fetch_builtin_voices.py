@@ -307,12 +307,6 @@ def _to_mp3(src: Path, dest: Path) -> None:
 
 def main() -> int:
     VOICES_DIR.mkdir(parents=True, exist_ok=True)
-    # Drop Hamza if present.
-    for stale in ("ur_Hamza.mp3", "ur_Hamza.wav", "ur_Hamza.flac"):
-        p = VOICES_DIR / stale
-        if p.is_file():
-            p.unlink()
-            print(f"removed {p.name}")
 
     meta: dict[str, dict] = {}
     # Preserve Amelia / Mike if still on disk.

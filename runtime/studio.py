@@ -118,6 +118,19 @@ def qwen_ready_marker(repo_root: Path) -> Path:
     return repo_root / "backend" / "venv-qwen" / ".qwen-ready"
 
 
+def xtts_venv_python(repo_root: Path) -> Path:
+    """Path to the ISOLATED XTTS venv's Python interpreter."""
+    venv = repo_root / "backend" / "venv-xtts"
+    if os.name == "nt":
+        return venv / "Scripts" / "python.exe"
+    return venv / "bin" / "python"
+
+
+def xtts_ready_marker(repo_root: Path) -> Path:
+    """Sentinel written only after a FULL successful XTTS install."""
+    return repo_root / "backend" / "venv-xtts" / ".xtts-ready"
+
+
 def uv_executable_path(repo_root: Path) -> Path:
     """Path to the `uv` binary installed inside the base backend/venv."""
     venv = repo_root / "backend" / "venv"
@@ -586,6 +599,36 @@ def _ensure_qwen_env() -> bool:
     )
 
 
+def _ensure_xtts_env() -> bool:
+    uv = _ensure_uv()
+    # Agree to Coqui CPML for non-interactive installs (uv + pip paths).
+    os.environ["COQUI_TOS_AGREED"] = "1"
+    if uv is None:
+        return _ensure_xtts_env_pip()
+    # XTTS works with modern CUDA torch wheels — reuse OmniVoice tag detection.
+    ok = _ensure_engine_env_uv(
+        uv,
+        BACKEND_DIR / "venv-xtts",
+        BACKEND_DIR / "requirements-xtts.txt",
+        xtts_ready_marker(REPO_ROOT),
+        "XTTS",
+        envdetect.detect_omnivoice_cuda_tag(),
+        torch_strategy="newest",
+    )
+    if not ok:
+        return False
+    # Re-assert transformers pin after CUDA torch swap (coqui-tts has no upper bound).
+    xpy = xtts_venv_python(REPO_ROOT)
+    print("  Ensuring transformers stays on 5.0.x for XTTS …")
+    if _run(_uv_pip_install_cmd(uv, BACKEND_DIR / "venv-xtts",
+                                ["transformers>=5.0.0,<5.1.0"])) != 0:
+        # uv path already wrote the marker; try pip as a soft recovery.
+        if _run([str(xpy), "-m", "pip", "install", "transformers>=5.0.0,<5.1.0"]) != 0:
+            print("  ERROR: transformers pin failed.")
+            return False
+    return True
+
+
 def installed_engine_venvs(repo_root: Path):
     """List (name, venv_dir, marker, ensure_fn) for engine venvs whose ready
     marker exists — i.e. those safe to rebuild."""
@@ -599,6 +642,8 @@ def installed_engine_venvs(repo_root: Path):
          voxcpm_ready_marker(repo_root), _ensure_voxcpm_env),
         ("qwen", backend / "venv-qwen",
          qwen_ready_marker(repo_root), _ensure_qwen_env),
+        ("xtts", backend / "venv-xtts",
+         xtts_ready_marker(repo_root), _ensure_xtts_env),
     ]
     return [(n, vd, mk, fn) for (n, vd, mk, fn) in specs if mk.is_file()]
 
@@ -785,6 +830,57 @@ def _ensure_qwen_env_pip() -> bool:
         print(f"  ERROR: could not write ready marker: {exc}")
         return False
     print("  Qwen environment ready.")
+    return True
+
+
+def _ensure_xtts_env_pip() -> bool:
+    """Create backend/venv-xtts and install coqui-tts into it."""
+    marker = xtts_ready_marker(REPO_ROOT)
+    try:
+        marker.unlink()
+    except OSError:
+        pass
+    xpy = xtts_venv_python(REPO_ROOT)
+    if not xpy.is_file():
+        print("  Creating isolated XTTS environment (backend/venv-xtts) …")
+        if _run([sys.executable, "-m", "venv", str(BACKEND_DIR / "venv-xtts")]) != 0:
+            print("  ERROR: failed to create venv-xtts.")
+            return False
+    print("  Upgrading pip in the XTTS env …")
+    raw_ok = _run([str(xpy), "-m", "pip", "install", "--upgrade", "pip"]) == 0
+    progress = ["--progress-bar", "raw"] if raw_ok else []
+    net = ["--retries", "10", "--timeout", "120"]
+    print("  Installing coqui-tts into the XTTS env …")
+    # Agree to Coqui CPML for non-interactive installs.
+    os.environ["COQUI_TOS_AGREED"] = "1"
+    if _run([str(xpy), "-m", "pip", "install", *progress, *net, "-r",
+             str(BACKEND_DIR / "requirements-xtts.txt")]) != 0:
+        print("  ERROR: coqui-tts install failed.")
+        return False
+    xtag = envdetect.detect_omnivoice_cuda_tag()
+    index = envdetect.torch_index_url(xtag) if xtag else None
+    if index:
+        print(f"  Installing the CUDA build of torch+torchaudio ({xtag}) for GPU …")
+        if _run([str(xpy), "-m", "pip", "install", *progress, *net, "--force-reinstall",
+                 "--no-deps", "--index-url", index, "torch", "torchaudio"]) != 0:
+            print("  ERROR: CUDA torch install failed.")
+            return False
+    else:
+        print("  No matching torch CUDA build for this driver — leaving the "
+              "default (CPU) torch in place. XTTS will run on CPU (slow).")
+    # CUDA torch reinstall must not leave a newer transformers that breaks XTTS.
+    print("  Pinning transformers to 5.0.x (XTTS requires isin_mps_friendly) …")
+    if _run([str(xpy), "-m", "pip", "install", *progress, *net,
+             "transformers>=5.0.0,<5.1.0"]) != 0:
+        print("  ERROR: transformers pin failed.")
+        return False
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("ok\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"  ERROR: could not write ready marker: {exc}")
+        return False
+    print("  XTTS environment ready.")
     return True
 
 
@@ -1023,6 +1119,14 @@ def cmd_install_qwen(_args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_install_xtts(_args: argparse.Namespace) -> int:
+    """Non-interactive: build/refresh the isolated XTTS env. Used by the
+    backend's in-UI installer. Returns 0 on success, 1 on failure."""
+    print(BANNER)
+    ok = _ensure_xtts_env()
+    return 0 if ok else 1
+
+
 # --------------------------------------------------------- optimize-venvs --
 def _rebuild_main_venv_uv() -> int:
     """Recreate backend/venv and reinstall its deps via uv. studio.py runs on
@@ -1245,6 +1349,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("install-omnivoice", help="build the isolated OmniVoice env (non-interactive)")
     sub.add_parser("install-voxcpm", help="build the isolated VoxCPM env (non-interactive)")
     sub.add_parser("install-qwen", help="build the isolated Qwen env (non-interactive)")
+    sub.add_parser("install-xtts", help="build the isolated XTTS-v2 env (non-interactive)")
 
     p_opt = sub.add_parser("optimize-venvs",
                            help="rebuild engine venvs via uv to reclaim disk")
@@ -1264,6 +1369,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_install_voxcpm(args)
     if args.command == "install-qwen":
         return cmd_install_qwen(args)
+    if args.command == "install-xtts":
+        return cmd_install_xtts(args)
     if args.command == "optimize-venvs":
         return cmd_optimize_venvs(args)
     if args.command == "start":

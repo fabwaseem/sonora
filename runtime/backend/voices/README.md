@@ -21,7 +21,6 @@ From `runtime/` (needs `ffmpeg` + network):
 python -m backend.scripts.fetch_builtin_voices
 ```
 
-That removes `ur_Hamza` if present, downloads the curated CC0 set, and
 rewrites `voices.json` (keeping Amelia/Mike when their files exist).
 
 ## Adding your own

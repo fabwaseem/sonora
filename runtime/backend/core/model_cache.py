@@ -88,8 +88,14 @@ def wipe_repo_cache(repo_id: str) -> bool:
     return not root.exists()
 
 
-def robust_rmtree(path: Path, *, retries: int = 8, delay: float = 0.35) -> None:
-    """Delete a directory tree, retrying locked files (common on Windows)."""
+def robust_rmtree(path: Path, *, retries: int = 12, delay: float = 0.4) -> None:
+    """Delete a directory tree, retrying locked files (common on Windows).
+
+    Strategy:
+      1. ``shutil.rmtree`` with chmod-on-error (handles read-only attrs)
+      2. Per-file unlink / rename-aside when a handle is still open
+      3. Rename the whole tree to ``.trash-<ts>`` so a fresh download can proceed
+    """
     import gc
     import os
     import shutil
@@ -109,11 +115,51 @@ def robust_rmtree(path: Path, *, retries: int = 8, delay: float = 0.35) -> None:
         except OSError:
             pass
 
+    def _unlink_one(p: Path) -> None:
+        try:
+            if p.is_dir() and not p.is_symlink():
+                p.rmdir()
+                return
+            os.chmod(p, stat.S_IWRITE)
+            p.unlink(missing_ok=True)
+        except OSError:
+            # Still locked — park the file so the parent dir can go away.
+            trash = p.with_name(p.name + f".trash-{os.getpid()}-{int(time.time())}")
+            os.chmod(p, stat.S_IWRITE)
+            p.rename(trash)
+
+    def _force_clear_contents(root: Path) -> None:
+        if not root.exists():
+            return
+        for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+            for name in filenames:
+                try:
+                    _unlink_one(Path(dirpath) / name)
+                except OSError:
+                    pass
+            for name in dirnames:
+                d = Path(dirpath) / name
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+
     for attempt in range(retries):
         try:
             if not path.exists():
                 return
             shutil.rmtree(path, onerror=_onerror)
+            if not path.exists():
+                return
+        except BaseException as exc:  # noqa: BLE001
+            last_exc = exc
+        try:
+            _force_clear_contents(path)
+            if path.exists():
+                try:
+                    path.rmdir()
+                except OSError:
+                    pass
             if not path.exists():
                 return
         except BaseException as exc:  # noqa: BLE001
@@ -135,4 +181,12 @@ def robust_rmtree(path: Path, *, retries: int = 8, delay: float = 0.35) -> None:
             last_exc = exc
 
     if path.exists() and last_exc is not None:
-        raise last_exc
+        hint = ""
+        winerr = getattr(last_exc, "winerror", None)
+        if winerr in (5, 32) or "Access is denied" in str(last_exc):
+            hint = (
+                " Another process still has these files open "
+                "(stopped download, Explorer preview, or antivirus). "
+                "Close it and Retry."
+            )
+        raise RuntimeError(f"{last_exc}{hint}") from last_exc

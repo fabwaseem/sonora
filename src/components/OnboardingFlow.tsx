@@ -52,6 +52,7 @@ import {
   readOnboardingDraft,
   writeOnboardingDraft,
 } from "@/lib/onboardingPrefs";
+import { useSpeechFieldUi } from "@/lib/speechTypography";
 import { cn } from "@/lib/utils";
 
 type Step = "welcome" | "tts" | "stt" | "download" | "dictation";
@@ -176,6 +177,7 @@ const TTS_ICONS: Record<string, Icon> = {
   vibevoice: Waveform,
   chatterbox: Microphone,
   omnivoice: Lightning,
+  xtts: Microphone,
   voxcpm: HardDrives,
   qwen: Waveform,
 };
@@ -427,6 +429,10 @@ export function OnboardingFlow({ backendUrl, onComplete }: OnboardingFlowProps) 
   const [prefs, setPrefs] = useState<DictationPrefs>(() => readDictationPrefs());
   const [status, setStatus] = useState(() => dictation.getStatus());
   const [testText, setTestText] = useState("");
+  const dictationSpeech = useSpeechFieldUi({
+    language: prefs.language,
+    text: testText,
+  });
   const startedKeysRef = useRef<Set<string>>(new Set());
   const advancedAfterDownloadRef = useRef(false);
 
@@ -1381,7 +1387,13 @@ export function OnboardingFlow({ backendUrl, onComplete }: OnboardingFlowProps) 
                   onChange={(e) => setTestText(e.target.value)}
                   placeholder="Focus here, press your hotkey, and say something…"
                   rows={4}
-                  className="w-full resize-none rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3 text-[13px] leading-relaxed text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)]/50 focus:ring-1 focus:ring-[var(--color-accent)]/30"
+                  dir={dictationSpeech.dir}
+                  lang={dictationSpeech.lang}
+                  className={cn(
+                    "w-full resize-none rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3 text-[13px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] focus:border-[var(--color-accent)]/50 focus:ring-1 focus:ring-[var(--color-accent)]/30",
+                    dictationSpeech.className,
+                  )}
+                  style={{ unicodeBidi: "plaintext" }}
                 />
                 {status.phase === "listening" || status.phase === "busy" ? (
                   <p className="mt-2 text-[12px] text-[var(--color-accent)]">

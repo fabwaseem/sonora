@@ -19,7 +19,7 @@ from backend.core.model_cache import repo_cache_dir, robust_rmtree
 
 #: Every model with weights in the shared HF cache can have them deleted.
 DELETABLE: frozenset[str] = frozenset(
-    {"vibevoice", "kokoro", "omnivoice", "chatterbox", "voxcpm", "qwen"}
+    {"vibevoice", "kokoro", "omnivoice", "chatterbox", "voxcpm", "qwen", "xtts"}
 ) | asr_download_keys()
 
 _MAX_LOG_LINES = 500
@@ -171,9 +171,18 @@ class ModelDeleter:
             self._stop_download_if_needed(engine_name)
 
             engine = self._live_engine(engine_name)
-            if engine is not None and engine.is_loaded():
-                self._append(f"Unloading {engine_name} to release file handles…")
-                engine.unload()
+            if engine is not None:
+                # Always try unload — worker may hold HF snapshot files open
+                # even if is_loaded() raced false after a crash.
+                try:
+                    if engine.is_loaded():
+                        self._append(
+                            f"Unloading {engine_name} to release file handles…"
+                        )
+                    engine.unload()
+                except Exception as exc:  # noqa: BLE001
+                    self._append(f"Unload warning: {exc}")
+                time.sleep(0.5)
 
             target = self._resolve(repo_id)
             if target is None:
@@ -182,6 +191,23 @@ class ModelDeleter:
                 self._append(f"Deleting weights at {target} …")
                 self._remove(Path(target))
                 self._append("Done. Disk space reclaimed.")
+
+            # Drop companion caches (e.g. XTTS Urdu-FT → base dvae/mel).
+            for companion in (MODEL_CATALOG.get(engine_name) or {}).get(
+                "companions"
+            ) or []:
+                c_repo = companion.get("repo_id")
+                if not c_repo:
+                    continue
+                c_target = self._resolve(c_repo)
+                if c_target is None:
+                    continue
+                self._append(f"Deleting companion cache {c_repo} …")
+                try:
+                    self._remove(Path(c_target))
+                except Exception as exc:  # noqa: BLE001
+                    self._append(f"Companion delete warning: {exc}")
+
             with self._lock:
                 self._state = "deleted"
         except Exception as exc:  # noqa: BLE001

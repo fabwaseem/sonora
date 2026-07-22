@@ -130,10 +130,6 @@ export function EngineManager({
           <div className="panel relative flex max-h-[min(820px,92vh)] w-full flex-col overflow-hidden p-0">
             <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-5 py-4">
               <div>
-                <div className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-accent-soft)] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--color-accent)]">
-                  <Waveform size={11} weight="bold" />
-                  Engines
-                </div>
                 <h2 className="font-[family-name:var(--font-display)] text-[20px] font-semibold tracking-tight text-[var(--color-fg)]">
                   Models
                 </h2>

@@ -17,6 +17,8 @@ def test_engines_list_exposes_voice_mode_flags():
     assert by_name["voxcpm"]["supports_style_clone"] is True
     assert by_name["omnivoice"]["supports_voice_modes"] is True
     assert by_name["omnivoice"]["supports_style_clone"] is False
+    assert by_name["xtts"]["supports_voice_modes"] is False
+    assert by_name["xtts"]["supports_voice_cloning"] is True
     assert by_name["vibevoice"]["supports_voice_modes"] is False
     assert by_name["vibevoice"]["supports_style_clone"] is False
 
@@ -29,6 +31,7 @@ def test_engines_expose_style_prompt_flag():
     assert by_name["qwen"]["supports_style_prompt"] is True
     assert by_name["vibevoice"]["supports_style_prompt"] is False
     assert by_name["voxcpm"]["supports_style_prompt"] is False
+    assert by_name["xtts"]["supports_style_prompt"] is False
 
 
 def test_engines_expose_license_and_model_url():
@@ -41,5 +44,9 @@ def test_engines_expose_license_and_model_url():
     assert by_name["omnivoice"]["license"] == "Apache-2.0"
     assert by_name["voxcpm"]["license"] == "Apache-2.0"
     assert by_name["qwen"]["license"] == "Apache-2.0"
+    assert "MIT" in by_name["xtts"]["license"]
+    assert by_name["xtts"]["model_url"] == (
+        "https://huggingface.co/suhaibrashid17/XTTS-v2-Urdu-FT"
+    )
     for e in by_name.values():
         assert e["model_url"].startswith("https://huggingface.co/")

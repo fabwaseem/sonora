@@ -31,6 +31,7 @@ DOWNLOADABLE: frozenset[str] = frozenset(
         "omnivoice",
         "voxcpm",
         "qwen",
+        "xtts",
     }
 ) | asr_download_keys()
 
@@ -248,6 +249,11 @@ class ModelDownloader:
     def _add_bytes(self, n: int, current_file: Optional[str]) -> None:
         with self._lock:
             self._downloaded += int(n)
+            # HF Hub totals from model_info are best-effort; local blob growth
+            # can exceed them (incomplete/*.tmp files, LFS rounding, retries).
+            # Raise the denominator so the UI never shows e.g. 2.3 GB / 2.0 GB.
+            if self._total is not None and self._downloaded > self._total:
+                self._total = self._downloaded
             if current_file:
                 self._current_file = current_file
             self._samples.append((self._clock(), self._downloaded))
@@ -270,18 +276,23 @@ class ModelDownloader:
 
     def _snapshot_locked(self) -> dict:
         speed = self._speed_bps_locked()
+        # Keep total >= downloaded for display (same reason as _add_bytes).
+        total = self._total
+        downloaded = self._downloaded
+        if total is not None and downloaded > total:
+            total = downloaded
         percent: float | None = None
-        if self._total:
-            percent = min(100.0, self._downloaded * 100.0 / self._total)
+        if total:
+            percent = min(100.0, downloaded * 100.0 / total)
         eta: float | None = None
-        if speed and speed > 0 and self._total:
-            eta = max(0, self._total - self._downloaded) / speed
+        if speed and speed > 0 and total:
+            eta = max(0, total - downloaded) / speed
         return {
             "engine": self._engine,
             "state": self._state,
             "percent": percent,
-            "downloaded_bytes": self._downloaded,
-            "total_bytes": self._total,
+            "downloaded_bytes": downloaded,
+            "total_bytes": total,
             "speed_bps": speed,
             "eta_sec": eta,
             "current_file": self._current_file,
@@ -375,26 +386,69 @@ def _snapshot_worker(
 
 
 def _default_runner(repo_id: str, progress: Progress) -> None:
-    """Download `repo_id` into the local HF cache with live byte progress.
-
-    Runs ``snapshot_download`` in a spawn child so Cancel can terminate it.
-    Byte progress is polled from the local blobs directory (hub ≥0.36 does
-    not expose per-file tqdm to callers).
-    """
-    from pathlib import Path as _Path
-
-    from huggingface_hub.constants import HF_HUB_CACHE
-
+    """Download `repo_id` (+ catalog companions) into the local HF cache."""
     allow_patterns = _catalog_allow_patterns(repo_id)
     ignore_patterns = _catalog_ignore_patterns(repo_id)
+    companions: list[dict] = []
+    for entry in MODEL_CATALOG.values():
+        if entry.get("repo_id") == repo_id:
+            companions = list(entry.get("companions") or [])
+            break
 
-    progress.log(f"Resolving {repo_id} …")
-    total = _repo_total_bytes(repo_id, allow_patterns, ignore_patterns)
+    total = _repo_total_bytes(repo_id, allow_patterns, ignore_patterns) or 0
+    for companion in companions:
+        total += (
+            _repo_total_bytes(
+                companion["repo_id"],
+                list(companion["allow_patterns"])
+                if companion.get("allow_patterns")
+                else None,
+                list(companion["ignore_patterns"])
+                if companion.get("ignore_patterns")
+                else None,
+            )
+            or 0
+        )
     if total:
         progress.set_total(total)
         progress.log(f"Total download size: {total / (1024 * 1024):.0f} MB")
     else:
         progress.log("Total size unknown; reporting bytes downloaded.")
+
+    _download_one_repo(
+        repo_id,
+        progress,
+        allow_patterns=allow_patterns,
+        ignore_patterns=ignore_patterns,
+    )
+    for companion in companions:
+        c_repo = companion["repo_id"]
+        progress.log(f"Fetching companion {c_repo} …")
+        _download_one_repo(
+            c_repo,
+            progress,
+            allow_patterns=list(companion["allow_patterns"])
+            if companion.get("allow_patterns")
+            else None,
+            ignore_patterns=list(companion["ignore_patterns"])
+            if companion.get("ignore_patterns")
+            else None,
+        )
+
+
+def _download_one_repo(
+    repo_id: str,
+    progress: Progress,
+    *,
+    allow_patterns: list[str] | None,
+    ignore_patterns: list[str] | None,
+) -> None:
+    """Download a single Hub repo with live byte progress (spawn child)."""
+    from pathlib import Path as _Path
+
+    from huggingface_hub.constants import HF_HUB_CACHE
+
+    progress.log(f"Resolving {repo_id} …")
 
     blobs_dir = (
         _Path(HF_HUB_CACHE)
@@ -468,7 +522,7 @@ def _default_runner(repo_id: str, progress: Progress) -> None:
             raise RuntimeError(detail or "download failed")
         if status != "ok" and proc.exitcode not in (0, None):
             raise RuntimeError(f"download process exited with code {proc.exitcode}")
-        progress.log("Download complete.")
+        progress.log(f"Download complete ({repo_id}).")
     finally:
         progress.register_process(None)
         _stop.set()

@@ -24,7 +24,9 @@ class Settings(BaseSettings):
     # Active TTS engine. "vibevoice" (default), "kokoro", "chatterbox",
     # "omnivoice", or "voxcpm". The user's last choice is persisted in
     # backend/.last_engine and overrides this on next start.
-    default_engine: Literal["vibevoice", "kokoro", "chatterbox", "omnivoice", "voxcpm", "qwen"] = "vibevoice"
+    default_engine: Literal[
+        "vibevoice", "kokoro", "chatterbox", "omnivoice", "voxcpm", "qwen", "xtts"
+    ] = "vibevoice"
 
     # Model
     # Default: the community-maintained mirror at vibevoice/VibeVoice-1.5B
@@ -61,6 +63,11 @@ class Settings(BaseSettings):
     voxcpm_inference_timesteps: int = 10
 
     qwen_model_id: str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+
+    # Coqui XTTS (isolated venv). Default is the Urdu fine-tune (native `ur`).
+    # Override with coqui/XTTS-v2 for the stock CPML multilingual checkpoint.
+    xtts_model_id: str = "suhaibrashid17/XTTS-v2-Urdu-FT"
+    xtts_default_language_id: str = "en"
 
     # Server
     host: str = "0.0.0.0"

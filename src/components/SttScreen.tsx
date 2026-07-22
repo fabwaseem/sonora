@@ -33,6 +33,7 @@ import type {
   AsrTranscribeResult,
   BackendClient,
 } from "@/lib/backend";
+import { useSpeechFieldUi } from "@/lib/speechTypography";
 import { cn } from "@/lib/utils";
 
 const ACCEPT = [
@@ -240,6 +241,7 @@ export function SttScreen({
   const [statusError, setStatusError] = useState<string | null>(null);
   const [source, setSource] = useState<AudioSource>({ kind: "none" });
   const [language, setLanguage] = useState("");
+  const [detectedLanguage, setDetectedLanguage] = useState("");
   const [timestamps, setTimestamps] = useState(true);
   const [transcript, setTranscript] = useState("");
   const [segments, setSegments] = useState<AsrSegment[]>([]);
@@ -269,6 +271,12 @@ export function SttScreen({
 
   languageRef.current = language;
   timestampsRef.current = timestamps;
+
+  const sttSpeech = useSpeechFieldUi({
+    language,
+    detected: detectedLanguage,
+    text: transcript,
+  });
 
   useEffect(() => {
     recordingRef.current = recording;
@@ -441,6 +449,7 @@ export function SttScreen({
 
         setTranscript(result.text);
         setSegments(result.segments);
+        setDetectedLanguage(result.language ?? "");
         void refreshStatus();
       } catch (e) {
         if (abort.signal.aborted || requestId !== requestIdRef.current) return;
@@ -527,6 +536,7 @@ export function SttScreen({
         const text = (result.text ?? "").trim();
         if (text) {
           setTranscript(text);
+          if (result.language) setDetectedLanguage(result.language);
           setError(null);
         }
       } catch (e) {
@@ -612,6 +622,7 @@ export function SttScreen({
     setError(null);
     setSegments([]);
     setTranscript("");
+    setDetectedLanguage("");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -740,6 +751,7 @@ export function SttScreen({
     if (busyRef.current) return;
     setTranscript("");
     setSegments([]);
+    setDetectedLanguage("");
   };
 
   const copyTranscript = async () => {
@@ -943,12 +955,19 @@ export function SttScreen({
               disabled={busy}
               spellCheck={false}
               aria-busy={busy}
+              dir={sttSpeech.dir}
+              lang={sttSpeech.lang}
               placeholder="Your transcript will appear here…"
               className={cn(
-                "min-h-0 flex-1 resize-none rounded-[14px] bg-[var(--color-inset)] p-4 text-[15px] leading-relaxed text-[var(--color-fg)] outline-none ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-faint)] select-text",
+                "min-h-0 flex-1 resize-none rounded-[14px] bg-[var(--color-inset)] p-4 text-[15px] text-[var(--color-fg)] outline-none ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-faint)] select-text",
+                sttSpeech.className,
                 busy && "cursor-not-allowed opacity-60",
               )}
-              style={{ userSelect: "text", WebkitUserSelect: "text" }}
+              style={{
+                userSelect: "text",
+                WebkitUserSelect: "text",
+                unicodeBidi: "plaintext",
+              }}
             />
 
             {error ? (
@@ -1285,7 +1304,15 @@ export function SttScreen({
                   <div className="font-mono text-[10px] tabular-nums text-[var(--color-faint)]">
                     {formatClock(seg.start)} – {formatClock(seg.end)}
                   </div>
-                  <p className="mt-0.5 text-[12px] leading-snug text-[var(--color-fg)] select-text">
+                  <p
+                    className={cn(
+                      "mt-0.5 text-[12px] text-[var(--color-fg)] select-text",
+                      sttSpeech.className,
+                    )}
+                    dir={sttSpeech.dir}
+                    lang={sttSpeech.lang}
+                    style={{ unicodeBidi: "plaintext" }}
+                  >
                     {seg.text}
                   </p>
                 </div>

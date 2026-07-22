@@ -41,9 +41,12 @@ function ToastCard({
   onDismiss: () => void;
 }) {
   useEffect(() => {
-    const id = window.setTimeout(onDismiss, 3000);
+    // Depend on toast.id only — a fresh onDismiss closure every render
+    // would keep resetting the timer and the toast would never leave.
+    const id = window.setTimeout(onDismiss, 4000);
     return () => window.clearTimeout(id);
-  }, [onDismiss]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stable per toast
+  }, [toast.id]);
 
   return (
     <div

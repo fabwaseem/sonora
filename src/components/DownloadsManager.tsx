@@ -121,10 +121,6 @@ export function DownloadsManager({
       <div className="panel relative flex max-h-[min(760px,92vh)] w-full flex-col overflow-hidden p-0">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-6 py-5">
           <div>
-            <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-accent-soft)] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--color-accent)]">
-              <DownloadSimple size={11} weight="bold" />
-              Downloads
-            </div>
             <h2
               id="downloads-title"
               className="font-[family-name:var(--font-display)] text-[22px] font-semibold tracking-tight text-[var(--color-fg)]"

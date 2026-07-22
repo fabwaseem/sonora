@@ -272,6 +272,7 @@ def test_catalog_has_expected_engines():
         "kokoro",
         "chatterbox",
         "omnivoice",
+        "xtts",
         "voxcpm",
         "qwen",
         "whisper",
@@ -283,6 +284,8 @@ def test_catalog_has_expected_engines():
     }
     assert dm.MODEL_CATALOG["kokoro"]["repo_id"] == "hexgrad/Kokoro-82M"
     assert dm.MODEL_CATALOG["omnivoice"]["repo_id"] == "k2-fsa/OmniVoice"
+    assert dm.MODEL_CATALOG["xtts"]["repo_id"] == "suhaibrashid17/XTTS-v2-Urdu-FT"
+    assert dm.MODEL_CATALOG["xtts"]["companions"][0]["repo_id"] == "coqui/XTTS-v2"
     assert dm.MODEL_CATALOG["whisper-turbo"]["repo_id"] == "openai/whisper-large-v3-turbo"
     # Large-v3 Hub dump is ~25 GB; we only fetch transformers safetensors (~3 GB).
     assert "model.safetensors" in dm.MODEL_CATALOG["whisper-large-v3"]["allow_patterns"]
@@ -465,6 +468,36 @@ def test_install_omnivoice_subcommand_success(monkeypatch):
 def test_install_omnivoice_subcommand_failure(monkeypatch):
     monkeypatch.setattr(studio, "_ensure_omnivoice_env", lambda: False)
     assert studio.main(["install-omnivoice"]) == 1
+
+
+def test_xtts_venv_python_path_shape():
+    repo = Path("/repo")
+    p = studio.xtts_venv_python(repo)
+    assert "venv-xtts" in p.parts
+
+
+def test_xtts_ready_marker_path():
+    repo = Path("/repo")
+    m = studio.xtts_ready_marker(repo)
+    assert m.name == ".xtts-ready"
+    assert "venv-xtts" in m.parts
+
+
+def test_install_xtts_subcommand_success(monkeypatch):
+    calls = {"n": 0}
+
+    def _fake():
+        calls["n"] += 1
+        return True
+
+    monkeypatch.setattr(studio, "_ensure_xtts_env", _fake)
+    assert studio.main(["install-xtts"]) == 0
+    assert calls["n"] == 1
+
+
+def test_install_xtts_subcommand_failure(monkeypatch):
+    monkeypatch.setattr(studio, "_ensure_xtts_env", lambda: False)
+    assert studio.main(["install-xtts"]) == 1
 
 
 def test_cuda_version_to_voxcpm_tag():

@@ -83,6 +83,8 @@ import {
   type RepeatMode,
 } from "@/lib/playbackPrefs";
 import { cacheEntryToTake, takeFilename, type GenerationTake } from "@/lib/takes";
+import { useSpeechFieldUi } from "@/lib/speechTypography";
+import { inferLanguageFromText } from "@/lib/textDirection";
 import { cn } from "@/lib/utils";
 import { AudioTransportBar } from "@/components/AudioTransportBar";
 import { GlobalTransportHost } from "@/components/GlobalTransportHost";
@@ -220,6 +222,7 @@ export function StudioShell({
   const naturalEndRef = useRef<() => void>(() => {});
   /** Monotonic id so late synth responses cannot overwrite newer UI state. */
   const genRequestIdRef = useRef(0);
+  const urduVoiceTipShownRef = useRef(false);
   const synthAbortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const playbackPrefsRef = useRef({
@@ -668,16 +671,46 @@ export function StudioShell({
   const isKokoro = activeEngine === "kokoro";
   const showCfg = !cfgHints.noop;
 
+  /** Speech language driving TTS editor direction (rtl for ur/ar/he/…). */
+  const ttsLangCode = useMemo(() => {
+    if (synthLang && synthLanguage.trim()) return synthLanguage.trim();
+    if (filterByLang && langFilter !== "all") return langFilter;
+    return "";
+  }, [synthLang, synthLanguage, filterByLang, langFilter]);
+
+  const ttsSpeech = useSpeechFieldUi({ language: ttsLangCode, text });
+
   const displayedVoices = useMemo(() => {
     const base = voices.filter((v) =>
       voiceUsableByEngine(v, activeEngine, supportsCloning),
     );
-    if (!filterByLang || langFilter === "all") return base;
-    const needle = langFilter.toLowerCase();
-    return base.filter(
-      (v) => (v.language ?? "").toLowerCase() === needle,
-    );
-  }, [voices, activeEngine, supportsCloning, langFilter, filterByLang]);
+    let list = base;
+    if (filterByLang && langFilter !== "all") {
+      const needle = langFilter.toLowerCase();
+      list = base.filter((v) => (v.language ?? "").toLowerCase() === needle);
+    } else if (synthLang) {
+      // Prefer voices tagged for the active speech language (Urdu refs first).
+      const prefer =
+        (synthLanguage.trim() || inferLanguageFromText(text) || "").toLowerCase();
+      if (prefer) {
+        list = [...base].sort((a, b) => {
+          const aHit = (a.language ?? "").toLowerCase() === prefer ? 0 : 1;
+          const bHit = (b.language ?? "").toLowerCase() === prefer ? 0 : 1;
+          return aHit - bHit;
+        });
+      }
+    }
+    return list;
+  }, [
+    voices,
+    activeEngine,
+    supportsCloning,
+    langFilter,
+    filterByLang,
+    synthLang,
+    synthLanguage,
+    text,
+  ]);
 
   const filterLanguages = useMemo(() => {
     if (!filterByLang) return [];
@@ -765,9 +798,28 @@ export function StudioShell({
     const requestCfg = cfg;
     const requestExaggeration = exaggeration;
     const requestSynthLanguage = synthLanguage;
+    const resolvedSynthLanguage =
+      requestSynthLanguage.trim() ||
+      inferLanguageFromText(script) ||
+      "";
     const requestQuality = quality;
     const requestKokoroSpeed = kokoroSpeed;
     const requestQwen = { ...qwenParams };
+
+    if (
+      synthLang &&
+      resolvedSynthLanguage === "ur" &&
+      selected &&
+      (selected.language ?? "en").toLowerCase().split("-")[0] === "en" &&
+      !urduVoiceTipShownRef.current
+    ) {
+      urduVoiceTipShownRef.current = true;
+      pushToast({
+        title: "Tip for clearer Urdu",
+        body: "Clone a short native Urdu clip in Voices — English references often sound unnatural with Urdu-FT.",
+        tone: "info",
+      });
+    }
 
     synthAbortRef.current?.abort();
     const abort = new AbortController();
@@ -793,8 +845,8 @@ export function StudioShell({
           ...(isChatterbox
             ? { cfgWeight: requestCfg, exaggeration: requestExaggeration }
             : {}),
-          ...(synthLang && requestSynthLanguage
-            ? { languageId: requestSynthLanguage }
+          ...(synthLang && resolvedSynthLanguage
+            ? { languageId: resolvedSynthLanguage }
             : {}),
           ...(isVoxcpm
             ? {
@@ -1724,11 +1776,18 @@ export function StudioShell({
                 disabled={busy}
                 spellCheck={false}
                 aria-busy={busy}
+                dir={ttsSpeech.dir}
+                lang={ttsSpeech.lang}
                 className={cn(
-                  "min-h-0 flex-1 resize-none bg-transparent p-2 text-[15px] leading-relaxed text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] select-text",
+                  "min-h-0 flex-1 resize-none bg-transparent p-2 text-[15px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-faint)] select-text",
+                  ttsSpeech.className,
                   busy && "cursor-not-allowed opacity-60",
                 )}
-                style={{ userSelect: "text", WebkitUserSelect: "text" }}
+                style={{
+                  userSelect: "text",
+                  WebkitUserSelect: "text",
+                  unicodeBidi: "plaintext",
+                }}
                 placeholder="Type or paste your script…"
               />
 

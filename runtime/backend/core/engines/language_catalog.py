@@ -6,6 +6,7 @@ different wire format (e.g. Qwen's English names) map at synthesize time.
 
 from __future__ import annotations
 
+import re
 from typing import Iterable
 
 # Display labels for ISO-639-1 / common tags used across engines.
@@ -142,6 +143,13 @@ QWEN_NAME_TO_ISO: dict[str, str] = {
     v.lower(): k for k, v in QWEN_ISO_TO_NAME.items()
 }
 
+# Coqui XTTS languages (Urdu-FT checkpoint — native `ur` + multilingual set).
+# UI uses "zh"; engine maps to wire format "zh-cn" at synthesize time.
+XTTS_LANGUAGE_IDS: tuple[str, ...] = (
+    "en", "es", "fr", "de", "it", "pt", "pl", "tr", "ru", "nl",
+    "cs", "ar", "zh", "ja", "hu", "ko", "hi", "ur",
+)
+
 # OmniVoice covers 600+ languages. Per-engine picker lists this common set;
 # leave Speech language on Auto for anything else.
 OMNIVOICE_LANGUAGE_IDS: tuple[str, ...] = (
@@ -163,6 +171,7 @@ FOCUS_LANGUAGE_IDS: tuple[str, ...] = tuple(
             *VOXCPM_LANGUAGE_IDS,
             *QWEN_LANGUAGE_IDS,
             *OMNIVOICE_LANGUAGE_IDS,
+            *XTTS_LANGUAGE_IDS,
         }
     )
 )
@@ -170,6 +179,7 @@ FOCUS_LANGUAGE_IDS: tuple[str, ...] = tuple(
 # Recommendation priority when a language is supported by multiple engines.
 _ENGINE_PRIORITY: tuple[str, ...] = (
     "omnivoice",
+    "xtts",
     "voxcpm",
     "chatterbox",
     "qwen",
@@ -182,6 +192,7 @@ _ENGINE_LANG_SETS: dict[str, frozenset[str]] = {
     "voxcpm": frozenset(VOXCPM_LANGUAGE_IDS),
     "qwen": frozenset(QWEN_LANGUAGE_IDS),
     "omnivoice": frozenset(OMNIVOICE_LANGUAGE_IDS),
+    "xtts": frozenset(XTTS_LANGUAGE_IDS),
     "kokoro": frozenset({"en-us", "en-gb", "en", "ja", "zh"}),
     "vibevoice": frozenset(),
 }
@@ -238,6 +249,50 @@ def normalize_iso(value: str | None, *, default: str = "en") -> str:
     if len(primary) >= 2:
         return primary[:2]
     return default
+
+
+# Urdu-specific letters in the Arabic block (vs generic Arabic / Persian).
+_URDU_MARK_RE = re.compile(
+    r"[\u0679\u067A-\u0699\u06A9-\u06D4]"
+)
+_ARABIC_BLOCK_RE = re.compile(
+    r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_CJK_RE = re.compile(
+    r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]"
+)
+_HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+
+
+def infer_language_from_text(text: str | None) -> str | None:
+    """Guess a speech language from script when the UI language is Auto.
+
+    Prefers Urdu over generic Arabic when Urdu-specific letters appear —
+    critical for XTTS Urdu-FT quality (must use ``language=ur``, not ``en``).
+    """
+    s = text or ""
+    if not s.strip():
+        return None
+    if _ARABIC_BLOCK_RE.search(s):
+        if _URDU_MARK_RE.search(s):
+            return "ur"
+        return "ar"
+    if _HEBREW_RE.search(s):
+        return "he"
+    if _DEVANAGARI_RE.search(s):
+        return "hi"
+    if _CJK_RE.search(s):
+        # Ambiguous CJK — Chinese is the common default for mixed CJK TTS.
+        if re.search(r"[\u3040-\u30FF]", s):
+            return "ja"
+        if re.search(r"[\uAC00-\uD7AF]", s):
+            return "ko"
+        return "zh"
+    if _CYRILLIC_RE.search(s):
+        return "ru"
+    return None
 
 
 def qwen_wire_language(language_id: str | None) -> str:

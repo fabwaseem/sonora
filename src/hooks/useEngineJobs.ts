@@ -92,6 +92,7 @@ export function useEngineJobs(
     (kind: EngineJobKind, engineName: string, displayName: string) => Promise<string>
   >(async () => "");
   const pumpQueueRef = useRef<() => void>(() => {});
+  const dismissJobRef = useRef<(key: string) => void>(() => {});
 
   const finish = useCallback(
     (key: string, phase: "done" | "error", extra: Partial<EngineJob> = {}) => {
@@ -123,6 +124,14 @@ export function useEngineJobs(
         }
         return { ...prev, [key]: next };
       });
+
+      // Success strip ("Ready") auto-clears; errors stay until dismissed.
+      if (phase === "done") {
+        timers.current.set(
+          key,
+          window.setTimeout(() => dismissJobRef.current(key), 4500),
+        );
+      }
     },
     [clearTimer],
   );
@@ -465,6 +474,7 @@ export function useEngineJobs(
     },
     [clearTimer],
   );
+  dismissJobRef.current = dismissJob;
 
   const cancelJob = useCallback(
     async (kind: EngineJobKind, engineName: string) => {

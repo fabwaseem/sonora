@@ -67,6 +67,25 @@ MODEL_CATALOG: dict[str, dict] = {
         "size": "~3.3 GB",
         "label": "OmniVoice",
     },
+    "xtts": {
+        # Urdu-FT: multilingual XTTS-v2 + native Urdu (`ur`). ~5.7 GB.
+        "repo_id": "suhaibrashid17/XTTS-v2-Urdu-FT",
+        "size": "~5.7 GB",
+        "label": "XTTS v2 Urdu-FT",
+        "allow_patterns": [
+            "model.pth",
+            "config.json",
+            "vocab.json",
+            "tokenizer.py",
+        ],
+        # dvae/mel_stats live on the stock Coqui repo; FT snapshot omits them.
+        "companions": [
+            {
+                "repo_id": "coqui/XTTS-v2",
+                "allow_patterns": ["dvae.pth", "mel_stats.pth"],
+            }
+        ],
+    },
     "voxcpm": {
         "repo_id": "openbmb/VoxCPM2",
         "size": "~5 GB",
@@ -167,6 +186,14 @@ def download_models(keys: list[str], models_dir: Path | str | None = None) -> No
         if ignore:
             kwargs["ignore_patterns"] = ignore
         snapshot_download(**kwargs)
+        for companion in spec.get("companions") or []:
+            c_repo = companion["repo_id"]
+            print(f"[models]   + companion {c_repo} …", flush=True)
+            c_kwargs: dict = {"repo_id": c_repo}
+            c_allow = companion.get("allow_patterns")
+            if c_allow:
+                c_kwargs["allow_patterns"] = c_allow
+            snapshot_download(**c_kwargs)
         print(f"[models] {spec['label']} ready.", flush=True)
 
 

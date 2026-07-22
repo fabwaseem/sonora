@@ -31,6 +31,7 @@ import numpy as np
 import soundfile as sf
 
 from ..core.engines import EngineSynthRequest, wrap_pcm_as_wav
+from ..core.engines.language_catalog import infer_language_from_text
 from ..core.gpu_gate import GpuGate
 from ..core.exceptions import (
     OutOfMemory,
@@ -46,6 +47,44 @@ if TYPE_CHECKING:
     from ..core.engine_manager import EngineManager
 
 log = logging.getLogger(__name__)
+
+
+def _engine_accepts_language(engine, code: str) -> bool:
+    """True if the engine lists ``code`` (or has no language list = open)."""
+    try:
+        entries = engine.languages() or []
+    except Exception:  # noqa: BLE001
+        return True
+    if not entries:
+        return True
+    codes = {
+        str(e.get("code", "")).strip().lower().split("-", 1)[0]
+        for e in entries
+        if e.get("code")
+    }
+    return code.lower().split("-", 1)[0] in codes
+
+
+def _resolve_effective_language(
+    req_language_id: str | None,
+    voice_language: str | None,
+    text: str,
+    engine,
+) -> str | None:
+    """Explicit picker → script sniff (Auto) → voice metadata.
+
+    Prevents the common Urdu failure mode: Auto + English builtin voice
+    silently synthesizes Nastaliq text as ``language=en``.
+    """
+    explicit = (req_language_id or "").strip()
+    if explicit and explicit.lower() not in ("auto", "all"):
+        return explicit
+
+    inferred = infer_language_from_text(text)
+    if inferred and _engine_accepts_language(engine, inferred):
+        return inferred
+
+    return voice_language
 
 
 @dataclass
@@ -285,7 +324,9 @@ class SynthService:
     def _synthesize_body(self, req: SynthRequest) -> SynthResult:
         target_engine, target_name, reference_audio, voice_language, cfg, steps_override, text, reference_transcript = \
             self._resolve_request_context(req)
-        effective_language_id = req.language_id or voice_language
+        effective_language_id = _resolve_effective_language(
+            req.language_id, voice_language, text, target_engine
+        )
         effective_cfg_weight = req.cfg_weight
         effective_exaggeration = req.exaggeration
 
@@ -500,7 +541,9 @@ class SynthService:
                 f"{target_engine.display_name} does not support streaming synthesis"
             )
 
-        effective_language_id = req.language_id or voice_language
+        effective_language_id = _resolve_effective_language(
+            req.language_id, voice_language, text, target_engine
+        )
 
         # Build the EngineSynthRequest with the streaming sentinel set so
         # engines can branch internally if they ever need to.

@@ -52,6 +52,13 @@ const OMNIVOICE: EngineCfgHints = {
   hint: "OmniVoice ignores CFG — fidelity comes from the reference clip.",
 };
 
+const XTTS: EngineCfgHints = {
+  ...VIBEVOICE,
+  name: "xtts",
+  noop: true,
+  hint: "XTTS Urdu-FT: set Speech language to Urdu (or Auto with Urdu text). Clone a native Urdu reference for best quality — English builtins are a weak match.",
+};
+
 const VOXCPM: EngineCfgHints = {
   name: "voxcpm",
   min: 1.0,
@@ -75,6 +82,7 @@ const BY_ENGINE: Record<string, EngineCfgHints> = {
   kokoro: KOKORO,
   chatterbox: CHATTERBOX,
   omnivoice: OMNIVOICE,
+  xtts: XTTS,
   voxcpm: VOXCPM,
   qwen: QWEN,
 };
@@ -218,7 +226,7 @@ export function recommendEnginesForLanguage(
 ): string[] {
   const raw = (languageCode || "").trim().toLowerCase();
   if (!raw || raw === "auto") {
-    return ["omnivoice", "voxcpm", "chatterbox", "qwen", "kokoro", "vibevoice"];
+    return ["omnivoice", "xtts", "voxcpm", "chatterbox", "qwen", "kokoro", "vibevoice"];
   }
   const primary =
     raw === "en-us" || raw === "en-gb"
@@ -226,6 +234,7 @@ export function recommendEnginesForLanguage(
       : raw.split("-")[0]?.split("_")[0] || raw;
   const priority = [
     "omnivoice",
+    "xtts",
     "voxcpm",
     "chatterbox",
     "qwen",
@@ -281,6 +290,7 @@ const GEN_RTF: Record<string, number> = {
   chatterbox: 0.65,
   vibevoice: 1.4,
   omnivoice: 0.9,
+  xtts: 1.0,
   voxcpm: 1.1,
   qwen: 0.95,
 };
