@@ -6,7 +6,7 @@ No global Python install. Flow:
 1. Ensure ``uv`` is on the machine (winget ``astral-sh.uv``, else official installer)
 2. ``uv python install 3.12`` into the app tools dir
 3. Create the app venv with that managed interpreter
-4. Install torch + deps + default voice model
+4. Install torch + deps (voice / STT models download in onboarding)
 
 The Tauri shell installs ``uv`` (winget), installs managed CPython 3.12, then
 runs this script with that interpreter directly — never via nested ``uv run``
@@ -877,7 +877,12 @@ def _run_model_download(py: Path, runtime: Path, models: Path) -> tuple[int, str
 
 def download_default_model(py: Path, runtime: Path, skip: bool) -> None:
     if skip:
-        emit(type="progress", phase="model", percent=95, message="Skipping model download")
+        emit(
+            type="progress",
+            phase="model",
+            percent=95,
+            message="Voice models will be chosen next — skipping download",
+        )
         return
     emit(
         type="progress",
@@ -962,7 +967,13 @@ def reset_partial_install(runtime: Path) -> None:
     emit(type="progress", phase="start", percent=2, message="Ready to set up from scratch")
 
 
-def write_marker(runtime: Path, py: Path, *, full: bool) -> None:
+def write_marker(
+    runtime: Path,
+    py: Path,
+    *,
+    full: bool,
+    set_default_engine: bool = True,
+) -> None:
     ver = "unknown"
     try:
         out = subprocess.run(
@@ -982,6 +993,7 @@ def write_marker(runtime: Path, py: Path, *, full: bool) -> None:
         "pinned_python": PINNED_PYTHON,
         "managed_by": "uv",
         "full": full,
+        "models_deferred": not set_default_engine,
     }
     # Phase-1 marker: env/deps only. Full marker unlocks backend launch.
     env_marker = runtime / "backend" / ".desktop-env-ready"
@@ -990,14 +1002,26 @@ def write_marker(runtime: Path, py: Path, *, full: bool) -> None:
         (runtime / "backend" / ".desktop-ready").write_text(
             json.dumps(payload, indent=2), encoding="utf-8"
         )
-        (runtime / "backend" / ".last_engine").write_text("kokoro\n", encoding="utf-8")
+        # Prefer letting first-run onboarding pick the engine. Only pin
+        # Kokoro when setup actually downloaded it (legacy / --force-model).
+        if set_default_engine:
+            (runtime / "backend" / ".last_engine").write_text("kokoro\n", encoding="utf-8")
 
 
 def main() -> int:
     _configure_stdio()
     p = argparse.ArgumentParser()
     p.add_argument("--runtime", type=Path, required=True)
-    p.add_argument("--skip-model", action="store_true")
+    p.add_argument(
+        "--skip-model",
+        action="store_true",
+        help="Skip default TTS model download (default behavior)",
+    )
+    p.add_argument(
+        "--force-model",
+        action="store_true",
+        help="Download Kokoro during setup (legacy; onboarding normally does this)",
+    )
     p.add_argument(
         "--deps-only",
         action="store_true",
@@ -1054,8 +1078,13 @@ def main() -> int:
         percent=75,
         message="Desktop UI is native Tauri (no separate frontend build)",
     )
-    download_default_model(py, runtime, args.skip_model)
-    write_marker(runtime, py, full=True)
+    # Voice / STT models are chosen in the first-run onboarding flow after
+    # the studio backend starts — not downloaded during env setup.
+    skip_model = True if not args.force_model else False
+    if args.skip_model:
+        skip_model = True
+    download_default_model(py, runtime, skip_model)
+    write_marker(runtime, py, full=True, set_default_engine=not skip_model)
     emit(type="progress", phase="done", percent=100, message="Setup complete")
     emit(type="done", ok=True, stage="full")
     return 0

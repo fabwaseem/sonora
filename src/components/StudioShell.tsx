@@ -11,11 +11,19 @@ import {
   Microphone,
   Pause,
   Play,
+  SidebarSimple,
   Waveform,
   X,
 } from "@phosphor-icons/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
+import { StudioFade, StudioStagger, StudioStaggerItem } from "@/components/ui/studio-fade";
+import {
+  STUDIO_NAV_WIDTH,
+  TTS_RAIL_WIDTH,
+  studioRailTransition,
+} from "@/lib/studioMotion";
 import { BootScreen } from "@/components/BootScreen";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { GenerateDock } from "@/components/GenerateDock";
@@ -129,9 +137,16 @@ function isTtsWorkspace(mode: StudioMode): mode is TtsTab {
 
 interface StudioShellProps {
   backendUrl: string;
+  navCollapsed: boolean;
+  onNavCollapsedChange: (collapsed: boolean) => void;
 }
 
-export function StudioShell({ backendUrl }: StudioShellProps) {
+export function StudioShell({
+  backendUrl,
+  navCollapsed,
+  onNavCollapsedChange,
+}: StudioShellProps) {
+  const reduceMotion = useReducedMotion() ?? false;
   const client = useMemo(() => createBackend(backendUrl), [backendUrl]);
   const [voices, setVoices] = useState<Voice[]>([]);
   const [engines, setEngines] = useState<EngineInfo[]>([]);
@@ -1200,7 +1215,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           type="button"
           onClick={openDownloads}
           className={cn(
-            "relative mx-3 mt-1 overflow-hidden rounded-[12px] border text-left transition-colors",
+            "relative z-10 mx-3 mt-3 overflow-hidden rounded-[12px] border text-left transition-colors",
             primaryRunning &&
               "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)]/40 hover:bg-[var(--color-accent-soft)]/60",
             !primaryRunning &&
@@ -1316,21 +1331,55 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
         </button>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-cols-[220px_minmax(0,1fr)_300px] gap-3 p-3 pt-2">
+      <div className="flex min-h-0 flex-1 overflow-hidden p-3 pt-3">
         {/* —— Left nav —— */}
-        <aside className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
-          <div className="mb-6 flex items-center gap-2.5 px-1">
+        <AnimatePresence initial={false}>
+        {!navCollapsed ? (
+        <motion.div
+          key="studio-nav"
+          initial={
+            reduceMotion
+              ? false
+              : { width: 0, opacity: 0, x: -28, marginRight: 0 }
+          }
+          animate={{
+            width: STUDIO_NAV_WIDTH,
+            opacity: 1,
+            x: 0,
+            marginRight: 12,
+          }}
+          exit={
+            reduceMotion
+              ? { width: 0, opacity: 0, marginRight: 0 }
+              : { width: 0, opacity: 0, x: -28, marginRight: 0 }
+          }
+          transition={
+            reduceMotion ? { duration: 0.01 } : studioRailTransition
+          }
+          className="flex min-h-0 shrink-0 flex-col overflow-hidden"
+        >
+        <aside className="flex h-full min-h-0 w-[220px] flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+          <div className="mb-6 flex items-center gap-2 px-1">
             <img
               src="/logo.svg"
               alt=""
               width={32}
               height={32}
-              className="h-8 w-8 rounded-full shadow-[0_0_0_1px_var(--color-border)]"
+              className="h-8 w-8 shrink-0 rounded-full shadow-[0_0_0_1px_var(--color-border)]"
               draggable={false}
             />
-            <span className="text-[15px] font-semibold tracking-tight text-[var(--color-fg)]">
+            <span className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight text-[var(--color-fg)]">
               Sonora
             </span>
+            <button
+              type="button"
+              onClick={() => onNavCollapsedChange(true)}
+              title="Hide sidebar"
+              aria-label="Hide sidebar"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-[var(--color-faint)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-fg)]"
+            >
+              <SidebarSimple size={16} weight="bold" />
+            </button>
           </div>
 
           <nav className="flex flex-col gap-1">
@@ -1555,9 +1604,15 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             ) : null}
           </div>
         </aside>
+        </motion.div>
+        ) : null}
+        </AnimatePresence>
 
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <AnimatePresence mode="wait" initial={false}>
         {mode === "stt" ? (
           <SttScreen
+            key="stt"
             client={client}
             pendingTake={sttPendingTake}
             onConsumePendingTake={() => setSttPendingTake(null)}
@@ -1571,6 +1626,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           />
         ) : mode === "dictation" ? (
           <DictationScreen
+            key="dictation"
             asrModels={asrEngines.map((e) => ({
               name: e.name,
               display_name: e.display_name,
@@ -1579,9 +1635,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             asrLanguages={asrInfo?.languages ?? []}
           />
         ) : mode === "settings" ? (
-          <SettingsScreen />
+          <SettingsScreen key="settings" />
         ) : (
-          <div className="col-span-2 flex min-h-0 flex-col gap-3">
+          <StudioFade
+            key="tts-workspace"
+            id="tts-workspace"
+            className="flex min-h-0 min-w-0 flex-1 flex-col gap-3"
+          >
             <header className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-xl)] bg-[var(--color-surface)] px-5 py-3.5">
               <div className="min-w-0">
                 <h1 className="text-[16px] font-semibold tracking-tight text-[var(--color-fg)]">
@@ -1644,18 +1704,16 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
               </div>
             </header>
 
-            <div
-              className={cn(
-                "grid min-h-0 flex-1 gap-3",
-                mode === "voices"
-                  ? "grid-cols-1"
-                  : "grid-cols-[minmax(0,1fr)_300px]",
-              )}
-            >
+            <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* —— Center editor —— */}
-        <section className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
+          <AnimatePresence mode="wait" initial={false}>
           {mode === "tts" ? (
-            <>
+            <StudioFade
+              key="generate"
+              id="generate"
+              className="flex min-h-0 flex-1 flex-col"
+            >
               <textarea
                 value={text}
                 onChange={(e) => {
@@ -1701,8 +1759,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 onCancel={cancelGenerate}
                 meta={meta}
               />
-            </>
+            </StudioFade>
           ) : mode === "player" ? (
+            <StudioFade
+              key="player"
+              id="player"
+              className="flex min-h-0 flex-1 flex-col"
+            >
             <PlayerScreen
               take={playerTake}
               hasTakes={takes.length > 0}
@@ -1738,7 +1801,13 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                   : undefined
               }
             />
+            </StudioFade>
           ) : mode === "voices" ? (
+            <StudioFade
+              key="voices"
+              id="voices"
+              className="flex min-h-0 flex-1 flex-col"
+            >
             <VoicesManagerScreen
               client={client}
               voices={voices}
@@ -1773,12 +1842,40 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
               }}
               onToast={(t) => pushToast(t)}
             />
+            </StudioFade>
           ) : null}
+          </AnimatePresence>
         </section>
 
         {/* —— Right: voice library (Generate) or takes (Recents) —— */}
+        <AnimatePresence initial={false}>
         {mode !== "voices" ? (
-        <div className="flex min-h-0 flex-col gap-3">
+        <motion.div
+          key="tts-rail"
+          initial={
+            reduceMotion
+              ? false
+              : { width: 0, opacity: 0, x: 28, marginLeft: 0 }
+          }
+          animate={{
+            width: TTS_RAIL_WIDTH,
+            opacity: 1,
+            x: 0,
+            marginLeft: 12,
+          }}
+          exit={
+            reduceMotion
+              ? { width: 0, opacity: 0, marginLeft: 0 }
+              : { width: 0, opacity: 0, x: 28, marginLeft: 0 }
+          }
+          transition={
+            reduceMotion
+              ? { duration: 0.01 }
+              : studioRailTransition
+          }
+          className="flex min-h-0 shrink-0 flex-col overflow-hidden"
+        >
+        <div className="flex h-full min-h-0 w-[300px] flex-col gap-3">
         <aside className="flex min-h-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-4">
           {mode === "player" ? (
             <RecentTakesPanel
@@ -1808,12 +1905,11 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
             </button>
           </div>
 
-          <div
+          <StudioStagger
             className={cn(
               "min-h-0 flex-1 space-y-1 overflow-auto pr-0.5",
               busy && "pointer-events-none opacity-50",
             )}
-            aria-disabled={busy}
           >
             {displayedVoices.length === 0 ? (
               <p className="px-1 text-[12px] text-[var(--color-faint)]">
@@ -1826,7 +1922,7 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                 const previewing = voicePreviewId === v.id;
                 const previewBusy = voicePreviewBusy === v.id;
                 return (
-                  <div
+                  <StudioStaggerItem
                     key={v.id}
                     className={cn(
                       "flex w-full items-center gap-2 rounded-[14px] px-2 py-2 transition-colors",
@@ -1877,11 +1973,11 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
                         )}
                       </button>
                     ) : null}
-                  </div>
+                  </StudioStaggerItem>
                 );
               })
             )}
-          </div>
+          </StudioStagger>
 
           <div
             className={cn(
@@ -2143,10 +2239,14 @@ export function StudioShell({ backendUrl }: StudioShellProps) {
           />
         ) : null} */}
         </div>
+        </motion.div>
         ) : null}
+        </AnimatePresence>
             </div>
-          </div>
+          </StudioFade>
         )}
+        </AnimatePresence>
+        </div>
       </div>
 
       <GlobalTransportHost open={globalBarOpen && Boolean(nowPlayingTake)}>

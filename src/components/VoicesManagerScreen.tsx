@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ModalShell } from "@/components/ui/modal-shell";
+import { StudioStagger, StudioStaggerItem } from "@/components/ui/studio-fade";
 import { Select } from "@/components/ui/select";
 import { VoiceAvatar } from "@/components/VoiceAvatar";
 import {
@@ -350,7 +351,7 @@ export function VoicesManagerScreen({
             ) : null}
           </div>
         ) : (
-          <ul className="divide-y divide-[var(--color-border)]">
+          <StudioStagger className="divide-y divide-[var(--color-border)]">
             {filtered.map((v) => {
               const yours = isUserVoice(v);
               const playing = playingId === v.id;
@@ -361,7 +362,7 @@ export function VoicesManagerScreen({
               );
               const compatibleEngines = enginesForVoice(v, engines);
               return (
-                <li
+                <StudioStaggerItem
                   key={v.id}
                   className="flex flex-wrap items-center gap-3 px-4 py-3.5 transition-colors hover:bg-white/[0.02]"
                 >
@@ -473,10 +474,10 @@ export function VoicesManagerScreen({
                       </>
                     ) : null}
                   </div>
-                </li>
+                </StudioStaggerItem>
               );
             })}
-          </ul>
+          </StudioStagger>
         )}
       </div>
 
@@ -632,7 +633,7 @@ function UseVoiceCompatDialog({
     >
       {v ? (
       <div
-        className="relative w-full max-w-[440px] rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
+        className="relative w-full rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
       >
         <button
           type="button"
@@ -893,7 +894,7 @@ function AddVoiceSheet({
       labelledBy="add-voice-title"
     >
       <div
-        className="relative w-full max-w-[440px] rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
+        className="relative w-full rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
       >
         <button
           type="button"
@@ -1188,7 +1189,7 @@ function EditVoiceSheet({
     >
       {v ? (
       <div
-        className="relative w-full max-w-[440px] rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
+        className="relative w-full rounded-[20px] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-5 shadow-[var(--shadow-frost)]"
       >
         <button
           type="button"

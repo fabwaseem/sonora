@@ -10,6 +10,7 @@ import {
 import { type EngineJobKind } from "@/components/EngineJobDialog";
 import { Button } from "@/components/ui/button";
 import { ModalShell } from "@/components/ui/modal-shell";
+import { StudioStagger, StudioStaggerItem } from "@/components/ui/studio-fade";
 import type { EngineJobsApi } from "@/hooks/useEngineJobs";
 import {
   ASR_DOWNLOADABLE,
@@ -74,7 +75,7 @@ export function AsrManager({
       backdropDisabled={Boolean(switchingTo)}
       labelledBy="asr-manager-title"
     >
-      <div className="panel relative flex max-h-[min(820px,92vh)] w-full max-w-3xl flex-col overflow-hidden p-0">
+      <div className="panel relative flex max-h-[min(820px,92vh)] w-full flex-col overflow-hidden p-0">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-5 py-4">
           <div>
             <div className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-accent-soft)] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--color-accent)]">
@@ -103,7 +104,7 @@ export function AsrManager({
           />
         </div>
 
-        <div className="min-h-0 flex-1 space-y-2 overflow-auto p-4">
+        <StudioStagger className="min-h-0 flex-1 space-y-2 overflow-auto p-4">
           {engines.map((engine) => {
             const action = asrPrimaryAction(engine);
             const isActive = engine.name === activeName || engine.active;
@@ -121,7 +122,7 @@ export function AsrManager({
               !setupBusy;
 
             return (
-              <div
+              <StudioStaggerItem
                 key={engine.name}
                 className={cn(
                   "inset flex flex-row items-stretch justify-between gap-2 p-3",
@@ -238,10 +239,10 @@ export function AsrManager({
                     </Button>
                   ) : null}
                 </div>
-              </div>
+              </StudioStaggerItem>
             );
           })}
-        </div>
+        </StudioStagger>
 
         <div className="border-t border-[var(--color-border)] px-5 py-3">
           <p className="text-[11px] leading-relaxed text-[var(--color-faint)]">

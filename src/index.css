@@ -725,15 +725,73 @@ body {
   background: transparent;
 }
 
+/* Shared floating stage (boot / setup / onboarding) */
+.app-stage {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
+}
+
 /* Boot / welcome screen */
 .boot-screen {
-  background:
-    radial-gradient(
-      ellipse 70% 50% at 50% 42%,
-      color-mix(in srgb, var(--color-accent) 14%, transparent),
-      transparent 70%
+  height: 100%;
+  min-height: 0;
+  background: var(--color-surface);
+}
+
+.boot-atmosphere {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.boot-orb {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(72px);
+  opacity: 0.5;
+}
+
+.boot-orb-a {
+  top: -18%;
+  left: 18%;
+  width: 55%;
+  height: 52%;
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  animation: boot-orb-drift 8s ease-in-out infinite;
+}
+
+.boot-orb-b {
+  right: 8%;
+  bottom: -22%;
+  width: 48%;
+  height: 46%;
+  background: color-mix(in srgb, var(--color-accent-2) 18%, transparent);
+  animation: boot-orb-drift 11s ease-in-out infinite reverse;
+}
+
+.boot-grid {
+  position: absolute;
+  inset: 0;
+  opacity: 0.14;
+  background-image:
+    linear-gradient(
+      color-mix(in srgb, var(--color-border) 70%, transparent) 1px,
+      transparent 1px
     ),
-    var(--color-bg);
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--color-border) 70%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 55% 50% at 50% 42%, black, transparent);
+}
+
+.boot-noise {
+  position: absolute;
+  inset: 0;
+  opacity: 0.03;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
 .boot-glow {
@@ -748,17 +806,40 @@ body {
   animation: boot-breathe 3.6s ease-in-out infinite;
 }
 
+.boot-mark-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.boot-mark-ring {
+  position: absolute;
+  inset: -10px;
+  border-radius: 26px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 35%, transparent);
+  animation: boot-ring-pulse 2.4s ease-in-out infinite;
+}
+
 .boot-mark {
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--color-accent) 18%, transparent),
-    0 12px 40px color-mix(in srgb, var(--color-accent) 18%, transparent);
-  animation: boot-mark-in 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+    0 0 0 1px color-mix(in srgb, var(--color-accent) 22%, transparent),
+    0 16px 48px color-mix(in srgb, var(--color-accent) 22%, transparent);
+  animation: boot-mark-in 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.boot-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--color-accent);
 }
 
 .boot-bar {
   display: block;
   width: 3px;
-  height: 10px;
+  min-height: 6px;
   border-radius: 999px;
   background: linear-gradient(
     to top,
@@ -766,19 +847,31 @@ body {
     var(--color-accent-2)
   );
   transform-origin: bottom center;
-  animation: boot-wave 1.05s ease-in-out infinite;
+  animation: boot-wave 1.15s ease-in-out infinite;
 }
 
-.boot-bar:nth-child(1),
-.boot-bar:nth-child(5) {
-  height: 12px;
+.boot-progress {
+  position: relative;
+  width: min(11rem, 56vw);
+  height: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-border) 80%, transparent);
 }
-.boot-bar:nth-child(2),
-.boot-bar:nth-child(4) {
-  height: 20px;
-}
-.boot-bar:nth-child(3) {
-  height: 28px;
+
+.boot-progress-shine {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--color-accent),
+    var(--color-accent-2),
+    transparent
+  );
+  animation: boot-progress-slide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 .boot-dot {
@@ -801,10 +894,20 @@ body {
   }
 }
 
+@keyframes boot-orb-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(3%, 4%, 0) scale(1.08);
+  }
+}
+
 @keyframes boot-mark-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.94);
+    transform: translateY(10px) scale(0.92);
   }
   to {
     opacity: 1;
@@ -812,15 +915,36 @@ body {
   }
 }
 
+@keyframes boot-ring-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.04);
+  }
+}
+
 @keyframes boot-wave {
   0%,
   100% {
-    transform: scaleY(0.35);
-    opacity: 0.55;
+    transform: scaleY(0.32);
+    opacity: 0.45;
   }
   50% {
     transform: scaleY(1);
     opacity: 1;
+  }
+}
+
+@keyframes boot-progress-slide {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
   }
 }
 
@@ -837,6 +961,504 @@ body {
   }
 }
 
+/* First-run onboarding — split studio booth */
+.onboard-shell {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(280px, 0.92fr) minmax(0, 1.18fr);
+  gap: 0;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  background: transparent;
+}
+
+.onboard-atmosphere {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.onboard-orb {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(72px);
+  opacity: 0.55;
+}
+
+.onboard-orb-a {
+  top: -12%;
+  left: -8%;
+  width: 48%;
+  height: 55%;
+  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
+  animation: onboard-orb-drift 9s ease-in-out infinite;
+}
+
+.onboard-orb-b {
+  right: -10%;
+  bottom: -18%;
+  width: 42%;
+  height: 48%;
+  background: color-mix(in srgb, var(--color-accent-2) 18%, transparent);
+  animation: onboard-orb-drift 11s ease-in-out infinite reverse;
+}
+
+.onboard-grid {
+  position: absolute;
+  inset: 0;
+  opacity: 0.16;
+  background-image:
+    linear-gradient(
+      color-mix(in srgb, var(--color-border) 70%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--color-border) 70%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 70% 65% at 35% 40%, black, transparent);
+}
+
+.onboard-noise {
+  position: absolute;
+  inset: 0;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.onboard-stage {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1.75rem 1.5rem 1.5rem 1.75rem;
+  border-right: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--color-surface) 55%, transparent),
+      transparent 55%
+    );
+}
+
+.onboard-stage-top {
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+}
+
+.onboard-stage-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.onboard-stage-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 1.85rem;
+  color: var(--color-faint);
+  transition: color 0.2s ease;
+}
+
+.onboard-stage-nav-index {
+  display: inline-flex;
+  width: 1.65rem;
+  height: 1.65rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-inset);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.onboard-stage-nav-label {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.onboard-stage-nav-item.is-active {
+  color: var(--color-fg);
+}
+
+.onboard-stage-nav-item.is-active .onboard-stage-nav-index {
+  border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  background: var(--color-accent);
+  color: white;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-accent) 16%, transparent);
+}
+
+.onboard-stage-nav-item.is-done {
+  color: var(--color-muted);
+}
+
+.onboard-stage-nav-item.is-done .onboard-stage-nav-index {
+  border-color: color-mix(in srgb, var(--color-success) 40%, transparent);
+  background: color-mix(in srgb, var(--color-success) 14%, transparent);
+  color: var(--color-success);
+}
+
+.onboard-stage-copy {
+  max-width: 22rem;
+}
+
+.onboard-kicker {
+  margin: 0 0 0.55rem;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-accent);
+}
+
+.onboard-title {
+  margin: 0;
+  font-size: clamp(1.55rem, 2.4vw, 2rem);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
+  text-wrap: balance;
+  color: var(--color-fg);
+}
+
+.onboard-subtitle {
+  margin: 0.7rem 0 0;
+  max-width: 34ch;
+  font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
+  color: var(--color-muted);
+}
+
+.onboard-stage-visual {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.onboard-wave-hero {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 64px;
+  padding: 0 2px;
+}
+
+.onboard-wave-hero span {
+  flex: 1;
+  min-width: 2px;
+  max-width: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to top,
+    var(--color-accent),
+    var(--color-accent-2)
+  );
+  transform-origin: bottom center;
+  animation: onboard-wave-pulse 1.35s ease-in-out infinite;
+  opacity: 0.85;
+}
+
+.onboard-stage-caption {
+  font-size: 11px;
+  color: var(--color-faint);
+}
+
+.onboard-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  padding: 0.9rem 0.9rem 0.9rem 0.65rem;
+}
+
+.onboard-panel-inner {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--color-border) 85%, transparent);
+  border-radius: 22px;
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--color-surface) 88%, transparent),
+      color-mix(in srgb, var(--color-inset) 92%, transparent)
+    );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, white 5%, transparent),
+    0 24px 60px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(10px);
+}
+
+.onboard-panel-scroll {
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1.25rem 1.15rem 0.75rem;
+  padding-right: 1.35rem;
+}
+
+.onboard-panel-footer {
+  flex-shrink: 0;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  padding: 0.95rem 1.15rem 1.1rem;
+  background: color-mix(in srgb, var(--color-inset) 55%, transparent);
+}
+
+.onboard-welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.onboard-welcome-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.15rem 0.1rem 0.35rem;
+}
+
+.onboard-welcome-badge {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 35%, transparent);
+  background: var(--color-accent-soft);
+  padding: 0.3rem 0.7rem;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-accent);
+}
+
+.onboard-welcome-lead {
+  margin: 0;
+  max-width: 40ch;
+  font-size: 15px;
+  line-height: 1.45;
+  letter-spacing: -0.015em;
+  color: var(--color-fg);
+  text-wrap: pretty;
+}
+
+.onboard-feature-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.onboard-feature {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  background: color-mix(in srgb, var(--color-surface) 70%, transparent);
+  padding: 0.95rem 1rem;
+}
+
+.onboard-feature-icon {
+  display: flex;
+  height: 2.5rem;
+  width: 2.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.onboard-feature-num {
+  flex-shrink: 0;
+  padding-top: 0.15rem;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-faint);
+}
+
+.onboard-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.onboard-back {
+  display: inline-flex;
+  height: 3.2rem;
+  width: 3.2rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-fg);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.onboard-back:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-2);
+}
+
+.onboard-back:active {
+  transform: scale(0.97);
+}
+
+.onboard-cta {
+  display: inline-flex;
+  height: 3.2rem;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border: 0;
+  border-radius: 10px;
+  background: var(--color-accent);
+  padding: 0.35rem 0.4rem 0.35rem 1.1rem;
+  font-size: 13px;
+  font-weight: 600;
+  color: white;
+  cursor: pointer;
+  transition:
+    filter 0.18s ease,
+    transform 0.18s ease;
+}
+
+.onboard-cta:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.onboard-cta:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.onboard-cta:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.onboard-cta-orb {
+  display: inline-flex;
+  height: 2.4rem;
+  width: 2.4rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.2);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.onboard-cta.group:hover:not(:disabled) .onboard-cta-orb {
+  transform: translateX(2px);
+}
+
+.onboard-cta-secondary {
+  background: transparent;
+  color: var(--color-fg);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+
+.onboard-cta-secondary .onboard-cta-orb {
+  background: var(--color-surface-2);
+  color: var(--color-fg);
+}
+
+.onboard-cta-secondary:hover:not(:disabled) {
+  filter: none;
+  background: var(--color-surface-2);
+}
+
+.onboard-model {
+  box-sizing: border-box;
+}
+
+@keyframes onboard-orb-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(2%, 3%, 0) scale(1.06);
+  }
+}
+
+@keyframes onboard-wave-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@media (max-width: 900px) {
+  .onboard-shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .onboard-stage {
+    border-right: 0;
+    border-bottom: 1px solid
+      color-mix(in srgb, var(--color-border) 70%, transparent);
+    padding: 1.1rem 1.1rem 1rem;
+    gap: 1rem;
+  }
+
+  .onboard-stage-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.75rem;
+  }
+
+  .onboard-stage-visual {
+    display: none;
+  }
+
+  .onboard-panel {
+    padding: 0.75rem;
+  }
+
+  .onboard-title {
+    font-size: 1.35rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -846,15 +1468,28 @@ body {
   }
 
   .boot-glow,
+  .boot-orb,
+  .boot-mark-ring,
   .boot-bar,
+  .boot-progress-shine,
   .boot-dot,
   .idle-blob,
-  .idle-blob-core {
+  .idle-blob-core,
+  .onboard-orb,
+  .onboard-wave-hero span {
     animation: none !important;
   }
 
-  .boot-bar {
+  .boot-bar,
+  .onboard-wave-hero span {
     opacity: 0.85;
     transform: none;
+  }
+
+  .boot-progress-shine {
+    left: 30%;
+    width: 40%;
+    transform: none;
+    opacity: 0.75;
   }
 }

@@ -7,11 +7,11 @@ Windows desktop app by [@fabwaseem](https://github.com/fabwaseem) — **Tauri 2*
 - Native chrome + studio UI (TTS, player, speech-to-text, custom voices, engines)
 - **Global dictation** — tray + hotkey voice typing into any focused Windows text field
 - **First-run setup** streams live progress while it:
-  1. Installs **uv** via winget (no global Python needed)
-  2. Uses uv to install a managed **CPython 3.12** into the app folder
-  3. Creates `runtime/backend/venv` and a GPU-aware PyTorch wheel
-  4. Installs backend requirements
-  5. Downloads **Kokoro-82M** (~350 MB) as the default engine
+    1. Installs **uv** via winget (no global Python needed)
+    2. Uses uv to install a managed **CPython 3.12** into the app folder
+    3. Creates `runtime/backend/venv` and a GPU-aware PyTorch wheel
+    4. Installs backend requirements
+- **Onboarding** (after setup) lets you pick a TTS engine + STT model, download with progress (or continue in the background), then configure dictation
 - Starts FastAPI (`:8880`) and talks to it from the native UI
 
 The backend is vendored under `runtime/` and packaged into the installer.
@@ -32,7 +32,7 @@ pnpm install
 pnpm desktop
 ```
 
-First launch opens the setup wizard. When setup finishes, the studio UI loads against `http://127.0.0.1:8880`.
+First launch opens the setup wizard, then onboarding (models + dictation). When that finishes, the studio UI loads against `http://127.0.0.1:8880`.
 
 ## Icons
 

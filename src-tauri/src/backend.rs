@@ -874,7 +874,9 @@ pub async fn run_setup(app: AppHandle, reset: Option<bool>) -> Result<(), String
         cmd.arg("-u")
             .arg(&script)
             .arg("--runtime")
-            .arg(&runtime);
+            .arg(&runtime)
+            // Models are chosen in the first-run onboarding UI after setup.
+            .arg("--skip-model");
         if do_reset {
             cmd.arg("--reset");
         }

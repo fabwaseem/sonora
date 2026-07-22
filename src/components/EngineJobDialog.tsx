@@ -138,7 +138,7 @@ export function EngineJobDialog({
 
   return (
     <ModalShell open={sheetOpen} onClose={hide} zClass="z-[60]">
-      <div className="panel relative flex max-h-[min(720px,90vh)] w-full max-w-lg flex-col overflow-hidden p-0">
+      <div className="panel relative flex max-h-[min(720px,90vh)] w-full flex-col overflow-hidden p-0">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] px-5 py-4">
           <div>
             <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-faint)]">

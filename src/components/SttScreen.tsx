@@ -21,6 +21,7 @@ import {
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
+import { StudioFade } from "@/components/ui/studio-fade";
 import {
   blobToMonoWav,
   downloadBlob,
@@ -835,7 +836,10 @@ export function SttScreen({
           : null;
 
   return (
-    <>
+    <StudioFade
+      id="stt"
+      className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_300px] gap-3"
+    >
       <section className="flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)] p-5">
         {!statusReady ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
@@ -1290,6 +1294,6 @@ export function SttScreen({
           </div>
         </aside>
       </div>
-    </>
+    </StudioFade>
   );
 }

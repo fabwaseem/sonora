@@ -20,7 +20,7 @@ const PHASE_COPY: Record<string, string> = {
   torch: "Installing the AI engine…",
   deps: "Installing packages…",
   kokoro: "Preparing the voice engine…",
-  model: "Downloading the voice model…",
+  model: "Finishing setup…",
   ui: "Almost done…",
   done: "Ready",
 };
@@ -83,30 +83,30 @@ const INTRO: Record<
       {
         icon: HardDrives,
         label: "Prepare this computer",
-        detail: "Installs Sonora’s tools (no global Python needed).",
+        detail: "Installs Sonora’s private tools (no global Python needed).",
       },
       {
-        icon: DownloadSimple,
-        label: "Download a voice model",
-        detail: "About 350 MB — kept on your machine for offline use.",
+        icon: WifiHigh,
+        label: "Stay connected",
+        detail: "Downloads packages for the local AI runtime.",
       },
       {
         icon: Sparkle,
-        label: "Open your studio",
-        detail: "When it’s done, everything runs privately on this device.",
+        label: "Then pick your models",
+        detail: "After this, you’ll choose voice and transcription models.",
       },
     ],
   },
   continue: {
     title: "Almost ready",
     subtitle:
-      "Most of the setup is already done. One more step downloads the voice model so you can start speaking.",
+      "Most of the setup is already done. Finish the remaining install steps, then you’ll choose your models.",
     cta: "Continue setup",
     steps: [
       {
-        icon: DownloadSimple,
-        label: "Finish the voice model",
-        detail: "A short download — then your studio opens.",
+        icon: HardDrives,
+        label: "Finish the local runtime",
+        detail: "A short install — then onboarding continues.",
       },
       {
         icon: WifiHigh,
@@ -115,15 +115,15 @@ const INTRO: Record<
       },
       {
         icon: Sparkle,
-        label: "Then you’re offline-ready",
-        detail: "After this, Sonora works without the internet.",
+        label: "Choose voice & speech models",
+        detail: "Pick what to download next — kept private on this device.",
       },
     ],
   },
   repair: {
     title: "Let’s start fresh",
     subtitle:
-      "A previous setup didn’t finish. We’ll clear the incomplete install and set everything up again. Your downloaded voice models are kept.",
+      "A previous setup didn’t finish. We’ll clear the incomplete install and set everything up again. Your downloaded models are kept.",
     cta: "Start setup",
     steps: [
       {
@@ -138,8 +138,8 @@ const INTRO: Record<
       },
       {
         icon: Sparkle,
-        label: "Open your studio",
-        detail: "When it’s done, you’re ready to create.",
+        label: "Continue to onboarding",
+        detail: "Then you’ll choose voice and transcription models.",
       },
     ],
   },
@@ -193,7 +193,7 @@ export function SetupWizard({
     : awaitingStart
       ? intro.subtitle
       : continueSetup
-        ? "Your environment is ready — downloading the voice model now."
+        ? "Your environment is almost ready — finishing the last install steps."
         : "This only happens once. Hang tight while we finish.";
 
   const copyLogs = async () => {
@@ -243,7 +243,7 @@ export function SetupWizard({
   }, [error]);
 
   return (
-    <div className="boot-screen relative flex h-full flex-1 flex-col items-center justify-center overflow-hidden px-6">
+    <div className="boot-screen relative flex h-full min-h-0 flex-col items-center justify-center overflow-hidden px-6">
       <div className="boot-glow" aria-hidden />
 
       <div className="relative z-10 flex w-full max-w-md flex-col items-center text-center">

@@ -9,9 +9,11 @@ import {
   Trash,
   Waveform,
 } from "@phosphor-icons/react";
+import { AnimatePresence } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { HotkeyCapture } from "@/components/HotkeyCapture";
 import { Select } from "@/components/ui/select";
+import { StudioFade } from "@/components/ui/studio-fade";
 import { dictation } from "@/lib/dictation";
 import { type DictationPrefs } from "@/lib/dictationPrefs";
 import {
@@ -181,7 +183,11 @@ export function DictationScreen({
   const activeIdx = TABS.findIndex((t) => t.id === tab);
 
   return (
-    <section className="col-span-2 flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)]">
+    <StudioFade
+      id="dictation"
+      className="flex min-h-0 min-w-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)]"
+    >
+    <section className="flex min-h-0 flex-1 flex-col">
       <header className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-3">
         <div>
           <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-fg)]">
@@ -246,8 +252,9 @@ export function DictationScreen({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--color-border)] p-5">
+        <AnimatePresence mode="wait" initial={false}>
         {tab === "home" ? (
-          <div className="flex flex-col gap-5">
+          <StudioFade key="home" id="dict-home" className="flex flex-col gap-5">
             <div>
               <p className="text-[13px] text-[var(--color-muted)]">{greeting()}</p>
               <p className="mt-1 text-[15px] text-[var(--color-fg)]">
@@ -318,11 +325,11 @@ export function DictationScreen({
                 </ul>
               )}
             </div>
-          </div>
+          </StudioFade>
         ) : null}
 
         {tab === "history" ? (
-          <div className="flex flex-col gap-4">
+          <StudioFade key="history" id="dict-history" className="flex flex-col gap-4">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-[200px] flex-1">
                 <MagnifyingGlass
@@ -425,11 +432,11 @@ export function DictationScreen({
                 ))}
               </ul>
             )}
-          </div>
+          </StudioFade>
         ) : null}
 
         {tab === "dictionary" ? (
-          <div className="flex flex-col gap-6">
+          <StudioFade key="dictionary" id="dict-dictionary" className="flex flex-col gap-6">
             <div>
               <h3 className="text-[14px] font-medium text-[var(--color-fg)]">
                 Boost words
@@ -560,11 +567,11 @@ export function DictationScreen({
                 ))}
               </ul>
             </div>
-          </div>
+          </StudioFade>
         ) : null}
 
         {tab === "settings" ? (
-          <div className="flex flex-col gap-4">
+          <StudioFade key="settings" id="dict-settings" className="flex flex-col gap-4">
             <label className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
               <span className="text-[13px] text-[var(--color-fg)]">
                 Enable global dictation
@@ -667,9 +674,11 @@ export function DictationScreen({
                 />
               </label>
             ))}
-          </div>
+          </StudioFade>
         ) : null}
+        </AnimatePresence>
       </div>
     </section>
+    </StudioFade>
   );
 }

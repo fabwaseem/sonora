@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { BootScreen } from "@/components/BootScreen";
+import { OnboardingFlow } from "@/components/OnboardingFlow";
 import { TitleBar } from "@/components/TitleBar";
 import {
   SetupWizard,
@@ -8,9 +15,31 @@ import {
 import { StudioShell } from "@/components/StudioShell";
 import { UpdateChecker } from "@/components/UpdateChecker";
 import { api, type SetupEvent } from "@/lib/api";
+import { createBackend } from "@/lib/backend";
 import { dictation } from "@/lib/dictation";
+import {
+  isOnboardingComplete,
+  isOnboardingForced,
+  markOnboardingComplete,
+  shouldShowOnboarding,
+} from "@/lib/onboardingPrefs";
+import {
+  readNavCollapsed,
+  writeNavCollapsed,
+} from "@/lib/studioLayoutPrefs";
 
-type Phase = "boot" | "setup" | "starting" | "ready" | "error";
+type Phase = "boot" | "setup" | "starting" | "onboarding" | "ready" | "error";
+
+/** Matches studio chrome: floating rounded stage under the title bar. */
+function AppStage({ children }: { children: ReactNode }) {
+  return (
+    <div className="min-h-0 flex-1 p-3 pt-3">
+      <div className="app-stage relative h-full min-h-0 overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)]">
+        {children}
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>("boot");
@@ -27,16 +56,65 @@ export default function App() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [launchReady, setLaunchReady] = useState(false);
   const [offline, setOffline] = useState(false);
+  const [navCollapsed, setNavCollapsed] = useState(() => readNavCollapsed());
   const lastLogRef = useRef<string>("");
   const setupStartedRef = useRef(false);
   const runningRef = useRef(false);
   const pendingResetRef = useRef(false);
+  /** After a successful setup run, always offer onboarding if not finished. */
+  const justFinishedSetupRef = useRef(false);
 
   const pushLog = useCallback((line: string) => {
     if (line === lastLogRef.current) return;
     lastLogRef.current = line;
     setLog((prev) => [...prev.slice(-500), line]);
   }, []);
+
+  const resolvePostBackendPhase = useCallback(
+    async (url: string) => {
+      try {
+        const client = createBackend(url);
+        const [tts, asr] = await Promise.all([
+          client.listEngines(),
+          client.listAsrEngines(),
+        ]);
+        const hasTtsModel = tts.engines.some(
+          (e) => e.downloaded && !e.partial,
+        );
+        const hasSttModel = asr.engines.some(
+          (e) => e.downloaded && !e.partial,
+        );
+        const afterSetup = justFinishedSetupRef.current;
+        justFinishedSetupRef.current = false;
+
+        const show =
+          isOnboardingForced() ||
+          afterSetup ||
+          shouldShowOnboarding({ hasTtsModel, hasSttModel });
+
+        if (show) {
+          setPhase("onboarding");
+          return;
+        }
+
+        if (!isOnboardingComplete()) {
+          // Existing install with models — don't nag again.
+          markOnboardingComplete();
+        }
+        setPhase("ready");
+      } catch {
+        justFinishedSetupRef.current = false;
+        if (isOnboardingForced()) {
+          setPhase("onboarding");
+          return;
+        }
+        // If catalog probe fails, prefer studio over blocking onboarding.
+        if (!isOnboardingComplete()) markOnboardingComplete();
+        setPhase("ready");
+      }
+    },
+    [],
+  );
 
   const enterStudio = useCallback(async () => {
     setPhase("starting");
@@ -45,8 +123,9 @@ export default function App() {
     setAwaitingStart(false);
     try {
       const port = await api.startBackend();
-      setBackendUrl(`http://127.0.0.1:${port}`);
-      setPhase("ready");
+      const url = `http://127.0.0.1:${port}`;
+      setBackendUrl(url);
+      await resolvePostBackendPhase(url);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
@@ -69,7 +148,7 @@ export default function App() {
         setAwaitingStart(true);
       }
     }
-  }, [pushLog]);
+  }, [pushLog, resolvePostBackendPhase]);
 
   const startSetup = useCallback(
     async (opts?: { reset?: boolean }) => {
@@ -116,9 +195,10 @@ export default function App() {
         await api.runSetup(reset);
         setPercent(100);
         setSetupPhase("done");
-        setMessage("Setup complete — opening studio…");
+        setMessage("Setup complete — continuing…");
         setEnvOnlyReady(false);
         setLaunchReady(true);
+        justFinishedSetupRef.current = true;
         await enterStudio();
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -246,7 +326,7 @@ export default function App() {
   }, [startSetup]);
 
   useEffect(() => {
-    if (phase !== "ready") return;
+    if (phase !== "ready" && phase !== "onboarding") return;
     dictation.setBackendUrl(backendUrl);
     void dictation.init();
     return () => {
@@ -254,17 +334,27 @@ export default function App() {
     };
   }, [phase, backendUrl]);
 
+  const setNavCollapsedPersist = useCallback((collapsed: boolean) => {
+    setNavCollapsed(collapsed);
+    writeNavCollapsed(collapsed);
+  }, []);
+
   return (
-    <div className="flex h-full flex-col">
-      <TitleBar />
+    <div className="flex h-full flex-col bg-[var(--color-bg)]">
+      <TitleBar
+        showSidebarButton={phase === "ready" && navCollapsed}
+        onShowSidebar={() => setNavCollapsedPersist(false)}
+      />
       <UpdateChecker />
 
       {phase === "boot" || phase === "starting" ? (
-        <BootScreen tone={phase === "starting" ? "starting" : "checking"} />
+        <AppStage>
+          <BootScreen tone={phase === "starting" ? "starting" : "checking"} />
+        </AppStage>
       ) : null}
 
       {phase === "setup" || (phase === "error" && !running) ? (
-        <div className="min-h-0 flex-1">
+        <AppStage>
           <SetupWizard
             running={running}
             awaitingStart={awaitingStart && !running}
@@ -282,12 +372,25 @@ export default function App() {
             onRetry={handleRetry}
             onStartFresh={handleStartFresh}
           />
-        </div>
+        </AppStage>
+      ) : null}
+
+      {phase === "onboarding" ? (
+        <AppStage>
+          <OnboardingFlow
+            backendUrl={backendUrl}
+            onComplete={() => setPhase("ready")}
+          />
+        </AppStage>
       ) : null}
 
       {phase === "ready" ? (
         <div className="min-h-0 flex-1">
-          <StudioShell backendUrl={backendUrl} />
+          <StudioShell
+            backendUrl={backendUrl}
+            navCollapsed={navCollapsed}
+            onNavCollapsedChange={setNavCollapsedPersist}
+          />
         </div>
       ) : null}
     </div>

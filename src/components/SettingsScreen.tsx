@@ -6,7 +6,9 @@ import {
   Tray,
 } from "@phosphor-icons/react";
 import { getVersion } from "@tauri-apps/api/app";
+import { AnimatePresence } from "motion/react";
 import { Button } from "@/components/ui/button";
+import { StudioFade } from "@/components/ui/studio-fade";
 import { dictation } from "@/lib/dictation";
 import { type DictationPrefs } from "@/lib/dictationPrefs";
 import { checkForAppUpdate } from "@/lib/updater";
@@ -67,7 +69,10 @@ export function SettingsScreen() {
   const activeIdx = TABS.findIndex((t) => t.id === tab);
 
   return (
-    <section className="col-span-2 flex min-h-0 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)]">
+    <StudioFade
+      id="settings"
+      className="flex min-h-0 min-w-0 flex-1 flex-col rounded-[var(--radius-xl)] bg-[var(--color-surface)]"
+    >
       <header className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-3">
         <div>
           <h1 className="text-[18px] font-semibold tracking-tight text-[var(--color-fg)]">
@@ -120,8 +125,9 @@ export function SettingsScreen() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--color-border)] p-5">
+        <AnimatePresence mode="wait" initial={false}>
         {tab === "general" ? (
-          <div className="flex flex-col gap-6">
+          <StudioFade key="general" id="settings-general" className="flex flex-col gap-6">
             <div>
               <h2 className="text-[15px] font-semibold tracking-tight text-[var(--color-fg)]">
                 Window
@@ -164,9 +170,9 @@ export function SettingsScreen() {
                 </button>
               </label>
             </div>
-          </div>
+          </StudioFade>
         ) : (
-          <div className="flex flex-col gap-6">
+          <StudioFade key="about" id="settings-about" className="flex flex-col gap-6">
             <div>
               <h2 className="text-[15px] font-semibold tracking-tight text-[var(--color-fg)]">
                 About
@@ -233,9 +239,10 @@ export function SettingsScreen() {
                 </div>
               </div>
             </div>
-          </div>
+          </StudioFade>
         )}
+        </AnimatePresence>
       </div>
-    </section>
+    </StudioFade>
   );
 }
