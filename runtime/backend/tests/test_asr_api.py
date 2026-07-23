@@ -102,11 +102,24 @@ def test_asr_status(tmp_path):
     assert body["display_name"] == "Whisper large-v3-turbo"
     assert body["license"] == "MIT"
     assert body["model_url"].startswith("https://")
+    assert body["diarization"]["available"] is True
+    assert body["diarization"]["download_key"] == "speaker-embed"
+    assert body["diarization"]["model_id"] == "microsoft/wavlm-base-plus-sv"
+
+
+def test_speaker_embed_is_downloadable():
+    from backend.scripts.download_models import MODEL_CATALOG
+    from backend.services.model_download import DOWNLOADABLE
+
+    assert MODEL_CATALOG["speaker-embed"]["repo_id"] == "microsoft/wavlm-base-plus-sv"
+    assert "speaker-embed" in DOWNLOADABLE
 
 
 def test_asr_status_exposes_real_engine_metadata(tmp_path):
     """Regression: the card needs these from the real engine, not the stub."""
     client = _make_client(tmp_path / "v", tmp_path / "u")
+    # Ensure a known default — prior tests may have activated another size.
+    client.post("/api/asr/activate", json={"name": "whisper-turbo"})
     body = client.get("/api/asr/status").json()
     assert body["name"] == "whisper-turbo"
     assert body["display_name"] == "Whisper Turbo"

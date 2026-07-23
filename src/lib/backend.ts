@@ -56,6 +56,14 @@ export interface AsrSegment {
   start: number;
   end: number;
   text: string;
+  speaker?: string | null;
+}
+
+export interface AsrDiarizationInfo {
+  available: boolean;
+  downloaded: boolean;
+  modelId: string;
+  downloadKey: string;
 }
 
 export interface AsrEngineInfo {
@@ -94,6 +102,7 @@ export interface AsrStatus {
   size: string;
   tier: string;
   engines: AsrEngineInfo[];
+  diarization?: AsrDiarizationInfo | null;
 }
 
 export interface AsrTranscribeResult {
@@ -104,6 +113,7 @@ export interface AsrTranscribeResult {
   cacheHash: string;
   cacheHit: boolean;
   segments: AsrSegment[];
+  diarized: boolean;
 }
 
 export interface EngineInfo {
@@ -180,6 +190,7 @@ export const DOWNLOADABLE = new Set([
   "voxcpm",
   "qwen",
   "xtts",
+  "speaker-embed",
 ]);
 
 /** Speech-to-text Whisper sizes (not shown in the TTS model manager). */
@@ -279,6 +290,7 @@ export const DELETABLE = new Set([
   "whisper-large-v3",
   "whisper-urdu-turbo",
   "whisper-urdu",
+  "speaker-embed",
 ]);
 
 export const MODEL_SIZE_LABEL: Record<string, string> = {
@@ -297,6 +309,7 @@ export const MODEL_SIZE_LABEL: Record<string, string> = {
   "whisper-large-v3": "~3.0 GB",
   "whisper-urdu-turbo": "~1.6 GB",
   "whisper-urdu": "~3.0 GB",
+  "speaker-embed": "~360 MB",
 };
 
 export const ASR_TIER_LABEL: Record<string, string> = {
@@ -445,6 +458,12 @@ type AsrStatusPayload = {
     specialized_language?: string | null;
     languages?: EngineLanguage[];
   }[];
+  diarization?: {
+    available?: boolean;
+    downloaded?: boolean;
+    model_id?: string;
+    download_key?: string;
+  } | null;
 };
 
 function mapAsrEngine(e: NonNullable<AsrStatusPayload["engines"]>[number]): AsrEngineInfo {
@@ -468,6 +487,7 @@ function mapAsrEngine(e: NonNullable<AsrStatusPayload["engines"]>[number]): AsrE
 
 function mapAsrStatus(data: AsrStatusPayload): AsrStatus {
   const engines = (data.engines ?? []).map(mapAsrEngine);
+  const d = data.diarization;
   return {
     name: data.name,
     model_id: data.model_id,
@@ -487,6 +507,14 @@ function mapAsrStatus(data: AsrStatusPayload): AsrStatus {
     size: data.size ?? "",
     tier: data.tier ?? "",
     engines,
+    diarization: d
+      ? {
+          available: Boolean(d.available),
+          downloaded: Boolean(d.downloaded),
+          modelId: d.model_id ?? "",
+          downloadKey: d.download_key ?? "speaker-embed",
+        }
+      : null,
   };
 }
 
@@ -752,6 +780,9 @@ export function createBackend(baseUrl: string) {
       cacheHash?: string;
       language?: string | null;
       timestamps?: boolean;
+      diarize?: boolean;
+      minSpeakers?: number | null;
+      maxSpeakers?: number | null;
       signal?: AbortSignal;
     }): Promise<AsrTranscribeResult> => {
       const form = new FormData();
@@ -769,6 +800,13 @@ export function createBackend(baseUrl: string) {
       }
       if (options.language) form.append("language", options.language);
       form.append("timestamps", options.timestamps ? "true" : "false");
+      form.append("diarize", options.diarize ? "true" : "false");
+      if (options.minSpeakers != null) {
+        form.append("min_speakers", String(options.minSpeakers));
+      }
+      if (options.maxSpeakers != null) {
+        form.append("max_speakers", String(options.maxSpeakers));
+      }
 
       const res = await apiFetch(`${api}/asr/transcribe`, {
         method: "POST",
@@ -792,7 +830,13 @@ export function createBackend(baseUrl: string) {
         inference_ms: number;
         cache_hash: string;
         cache_hit?: boolean;
-        segments?: { start: number; end: number; text: string }[];
+        diarized?: boolean;
+        segments?: {
+          start: number;
+          end: number;
+          text: string;
+          speaker?: string | null;
+        }[];
       };
       return {
         text: data.text,
@@ -801,10 +845,12 @@ export function createBackend(baseUrl: string) {
         inferenceMs: data.inference_ms,
         cacheHash: data.cache_hash,
         cacheHit: Boolean(data.cache_hit),
+        diarized: Boolean(data.diarized),
         segments: (data.segments ?? []).map((s) => ({
           start: s.start,
           end: s.end,
           text: s.text,
+          speaker: s.speaker ?? null,
         })),
       };
     },

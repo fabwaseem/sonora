@@ -357,7 +357,8 @@ def build_examples(base_url: str, api_key: str | None) -> list[RouteExample]:
                 f"  {auth} \\\n"
                 f'  -F "file=@recording.wav" \\\n'
                 f'  -F "language=en" \\\n'
-                f'  -F "timestamps=true"'
+                f'  -F "timestamps=true" \\\n'
+                f'  -F "diarize=true"'
             ),
         ),
         RouteExample(

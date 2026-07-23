@@ -22,6 +22,7 @@ class AsrSegment:
     start: float
     end: float
     text: str
+    speaker: str | None = None
 
 
 @dataclass
@@ -33,6 +34,9 @@ class AsrRequest:
 
     `dictate` enables a short-clip path: energy gate, anti-hallucination
     scrubbing, and generation kwargs tuned for live voice typing.
+
+    `diarize` asks the service to label speakers after transcription (requires
+    timed segments). Engines ignore this flag; AsrService post-processes.
     """
 
     audio_path: str
@@ -41,6 +45,9 @@ class AsrRequest:
     dictate: bool = False
     # Optional Whisper initial prompt (dictionary boost words).
     prompt: str | None = None
+    diarize: bool = False
+    min_speakers: int | None = None
+    max_speakers: int | None = None
 
 
 @dataclass

@@ -4,7 +4,7 @@ Windows desktop app by [@fabwaseem](https://github.com/fabwaseem) — **Tauri 2*
 
 ## What it does
 
-- Native chrome + studio UI (TTS, player, speech-to-text, custom voices, engines)
+- Native chrome + studio UI (TTS, player, speech-to-text with optional speaker labels, custom voices, engines)
 - **Global dictation** — tray + hotkey voice typing into any focused Windows text field
 - **First-run setup** streams live progress while it:
     1. Installs **uv** via winget (no global Python needed)
@@ -109,7 +109,7 @@ Planned studio features (not shown in the sidebar until they ship). Check items 
 
 ### Speech → text & understanding
 
-- [ ] **Speaker diarization** — who spoke when (multi-speaker transcripts)
+- [x] **Speaker diarization** — who spoke when (multi-speaker transcripts)
 - [ ] **Word-level timestamps** — tighter alignment for captions / editing
 - [ ] **Translate transcript** — STT → another language (offline or optional API)
 - [ ] **Live / streaming STT** — continuous mic transcription with partial results

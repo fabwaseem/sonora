@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # ---- health / config ----
@@ -172,9 +172,12 @@ class SynthRequestBody(BaseModel):
 # ---- asr (speech-to-text) ----
 
 class AsrSegmentModel(BaseModel):
+    model_config = ConfigDict(exclude_none=True)
+
     start: float
     end: float
     text: str
+    speaker: str | None = None
 
 
 class AsrTranscribeResponse(BaseModel):
@@ -185,6 +188,7 @@ class AsrTranscribeResponse(BaseModel):
     cache_hash: str
     cache_hit: bool = False
     segments: list[AsrSegmentModel] = []
+    diarized: bool = False
 
 
 class VoiceTranscribeBody(BaseModel):
@@ -234,6 +238,7 @@ class AsrStatusResponse(BaseModel):
     size: str = ""
     tier: str = ""
     engines: list[AsrEngineInfoModel] = []
+    diarization: dict[str, Any] | None = None
 
 
 class AsrEnginesListResponse(BaseModel):

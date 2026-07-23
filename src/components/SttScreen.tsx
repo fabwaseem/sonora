@@ -17,6 +17,7 @@ import {
   Stop,
   Trash,
   UploadSimple,
+  Users,
   Waveform,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
@@ -209,11 +210,17 @@ function formatVttTime(sec: number): string {
   return formatSrtTime(sec).replace(",", ".");
 }
 
+function cueText(seg: AsrSegment): string {
+  const body = seg.text.trim();
+  const sp = (seg.speaker || "").trim();
+  return sp ? `[${sp}] ${body}` : body;
+}
+
 function toSrt(segments: AsrSegment[]): string {
   return segments
     .map(
       (seg, i) =>
-        `${i + 1}\n${formatSrtTime(seg.start)} --> ${formatSrtTime(seg.end)}\n${seg.text.trim()}\n`,
+        `${i + 1}\n${formatSrtTime(seg.start)} --> ${formatSrtTime(seg.end)}\n${cueText(seg)}\n`,
     )
     .join("\n");
 }
@@ -222,10 +229,25 @@ function toVtt(segments: AsrSegment[]): string {
   const body = segments
     .map(
       (seg) =>
-        `${formatVttTime(seg.start)} --> ${formatVttTime(seg.end)}\n${seg.text.trim()}\n`,
+        `${formatVttTime(seg.start)} --> ${formatVttTime(seg.end)}\n${cueText(seg)}\n`,
     )
     .join("\n");
   return `WEBVTT\n\n${body}`;
+}
+
+const SPEAKER_ACCENTS = [
+  "var(--color-accent)",
+  "var(--color-accent-2)",
+  "var(--color-success)",
+  "#c9852a",
+  "#5b8def",
+  "#b45ad4",
+] as const;
+
+function speakerAccent(label: string): string {
+  const m = /Speaker\s+(\d+)/i.exec(label);
+  const n = m ? parseInt(m[1], 10) : 0;
+  return SPEAKER_ACCENTS[Math.abs(n) % SPEAKER_ACCENTS.length];
 }
 
 export function SttScreen({
@@ -243,6 +265,7 @@ export function SttScreen({
   const [language, setLanguage] = useState("");
   const [detectedLanguage, setDetectedLanguage] = useState("");
   const [timestamps, setTimestamps] = useState(true);
+  const [diarize, setDiarize] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [segments, setSegments] = useState<AsrSegment[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -265,12 +288,14 @@ export function SttScreen({
   const liveGenRef = useRef(0);
   const languageRef = useRef(language);
   const timestampsRef = useRef(timestamps);
+  const diarizeRef = useRef(diarize);
   const timerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recSecRef = useRef(0);
 
   languageRef.current = language;
   timestampsRef.current = timestamps;
+  diarizeRef.current = diarize;
 
   const sttSpeech = useSpeechFieldUi({
     language,
@@ -399,7 +424,8 @@ export function SttScreen({
 
       const requestId = ++requestIdRef.current;
       const lang = language.trim() || null;
-      const wantTs = timestamps;
+      const wantDiarize = diarize;
+      const wantTs = wantDiarize ? true : timestamps;
 
       abortRef.current?.abort();
       const abort = new AbortController();
@@ -417,6 +443,7 @@ export function SttScreen({
             cacheHash: snapSource.cacheHash,
             language: lang,
             timestamps: wantTs,
+            diarize: wantDiarize,
             signal: abort.signal,
           });
         } else if (snapSource.kind === "file") {
@@ -425,6 +452,7 @@ export function SttScreen({
             filename: snapSource.file.name,
             language: lang,
             timestamps: wantTs,
+            diarize: wantDiarize,
             signal: abort.signal,
           });
         } else {
@@ -435,6 +463,7 @@ export function SttScreen({
             filename: "recording.wav",
             language: lang,
             timestamps: wantTs,
+            diarize: wantDiarize,
             signal: abort.signal,
           });
         }
@@ -474,6 +503,7 @@ export function SttScreen({
     [
       asr,
       client,
+      diarize,
       language,
       onOpenAsrManager,
       refreshStatus,
@@ -605,8 +635,8 @@ export function SttScreen({
       setSource(next);
       pcmChunksRef.current = [];
 
-      // Optional timed segments after live text is already on screen.
-      if (timestampsRef.current && blob.size > 44) {
+      // Optional timed / speaker-labeled pass after live text is already on screen.
+      if ((timestampsRef.current || diarizeRef.current) && blob.size > 44) {
         if (finishGen !== liveGenRef.current) return;
         await runTranscribeRef.current(next);
       }
@@ -1002,7 +1032,13 @@ export function SttScreen({
                   role="switch"
                   aria-checked={timestamps}
                   disabled={locked}
-                  onClick={() => setTimestamps((v) => !v)}
+                  onClick={() =>
+                    setTimestamps((v) => {
+                      const next = !v;
+                      if (!next) setDiarize(false);
+                      return next;
+                    })
+                  }
                   className={cn(
                     "inline-flex h-10 shrink-0 items-center gap-2 rounded-full border px-3.5 text-[12px] font-medium transition-colors disabled:opacity-40",
                     timestamps
@@ -1019,6 +1055,37 @@ export function SttScreen({
                     )}
                   />
                   Timestamps
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={diarize}
+                  disabled={locked}
+                  title={
+                    asr?.diarization?.downloaded
+                      ? "Label who spoke when (best with Whisper Large v3)"
+                      : "Labels speakers (downloads ~360 MB embeddings on first use; best with Whisper Large v3)"
+                  }
+                  onClick={() =>
+                    setDiarize((v) => {
+                      const next = !v;
+                      if (next) setTimestamps(true);
+                      return next;
+                    })
+                  }
+                  className={cn(
+                    "inline-flex h-10 shrink-0 items-center gap-2 rounded-full border px-3.5 text-[12px] font-medium transition-colors disabled:opacity-40",
+                    diarize
+                      ? "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)] text-[var(--color-fg)]"
+                      : "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-fg)]",
+                  )}
+                >
+                  <Users
+                    size={14}
+                    weight={diarize ? "fill" : "regular"}
+                    className={diarize ? "text-[var(--color-accent)]" : undefined}
+                  />
+                  Speakers
                 </button>
                 {busy ? (
                   <button
@@ -1290,9 +1357,9 @@ export function SttScreen({
             ) : segments.length === 0 ? (
               <div className="rounded-[14px] border border-dashed border-[var(--color-border)] px-3 py-8 text-center">
                 <p className="text-[12px] text-[var(--color-faint)]">
-                  {timestamps
+                  {timestamps || diarize
                     ? "Timed segments appear after transcription."
-                    : "Turn on Timestamps to get a timed segment list."}
+                    : "Turn on Timestamps (or Speakers) to get a timed segment list."}
                 </p>
               </div>
             ) : (
@@ -1301,8 +1368,21 @@ export function SttScreen({
                   key={`${seg.start}-${i}`}
                   className="rounded-[12px] px-2.5 py-2 transition-colors hover:bg-[var(--color-surface-2)]/70"
                 >
-                  <div className="font-mono text-[10px] tabular-nums text-[var(--color-faint)]">
-                    {formatClock(seg.start)} – {formatClock(seg.end)}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="font-mono text-[10px] tabular-nums text-[var(--color-faint)]">
+                      {formatClock(seg.start)} – {formatClock(seg.end)}
+                    </div>
+                    {seg.speaker ? (
+                      <span
+                        className="inline-flex items-center rounded-full px-1.5 py-0.5 text-[9px] font-semibold tracking-wide"
+                        style={{
+                          color: speakerAccent(seg.speaker),
+                          background: `color-mix(in srgb, ${speakerAccent(seg.speaker)} 16%, transparent)`,
+                        }}
+                      >
+                        {seg.speaker}
+                      </span>
+                    ) : null}
                   </div>
                   <p
                     className={cn(

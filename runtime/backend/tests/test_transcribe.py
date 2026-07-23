@@ -103,6 +103,25 @@ def test_cache_key_folds_language_and_timestamps(tmp_path):
     assert _StubAsr.calls == 3
 
 
+def test_cache_key_folds_diarize(tmp_path, monkeypatch):
+    from backend.core.asr import diarize as diarize_mod
+
+    monkeypatch.setattr(
+        diarize_mod,
+        "diarize_transcribe",
+        lambda wav, transcribe_fn, **kw: [
+            AsrSegment(0.0, 1.0, "hello world", speaker="Speaker 0"),
+        ],
+    )
+    _StubAsr.calls = 0
+    svc = _svc(tmp_path)
+    p = _wav(tmp_path)
+    svc.transcribe_file(str(p), timestamps=True, diarize=False)
+    svc.transcribe_file(str(p), timestamps=True, diarize=True)
+    # Non-diarize hits stub once; diarize path skips full-file transcribe.
+    assert _StubAsr.calls == 1
+
+
 def test_different_audio_different_key(tmp_path):
     _StubAsr.calls = 0
     svc = _svc(tmp_path)

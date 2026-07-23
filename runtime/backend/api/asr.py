@@ -136,12 +136,19 @@ def dictate_stream(
     )
 
 
-@router.post("/api/asr/transcribe", response_model=AsrTranscribeResponse)
+@router.post(
+    "/api/asr/transcribe",
+    response_model=AsrTranscribeResponse,
+    response_model_exclude_none=True,
+)
 def transcribe(
     file: UploadFile | None = File(None),
     cache_hash: str | None = Form(None),
     language: str | None = Form(None),
     timestamps: bool = Form(False),
+    diarize: bool = Form(False),
+    min_speakers: int | None = Form(None),
+    max_speakers: int | None = Form(None),
     svc=Depends(get_asr_service),
     cache: SynthCache = Depends(get_synth_cache),
 ) -> AsrTranscribeResponse:
@@ -149,6 +156,9 @@ def transcribe(
 
     Exactly one of `file` / `cache_hash` must be provided. The `cache_hash`
     form is how subtitles are produced for generated audio without a re-upload.
+
+    When ``diarize`` is true, timed segments are labeled ``Speaker N`` (forces
+    timestamps). Optional ``min_speakers`` / ``max_speakers`` bound clustering.
     """
     has_file = file is not None and bool(file.filename)
     has_hash = bool(cache_hash)
@@ -158,13 +168,31 @@ def transcribe(
             detail="provide exactly one of 'file' or 'cache_hash'",
         )
 
+    if min_speakers is not None and min_speakers < 1:
+        raise HTTPException(status_code=422, detail="min_speakers must be >= 1")
+    if max_speakers is not None and max_speakers < 1:
+        raise HTTPException(status_code=422, detail="max_speakers must be >= 1")
+    if (
+        min_speakers is not None
+        and max_speakers is not None
+        and min_speakers > max_speakers
+    ):
+        raise HTTPException(
+            status_code=422, detail="min_speakers cannot exceed max_speakers"
+        )
+
     try:
         if has_hash:
             entry = cache.get(cache_hash)  # type: ignore[arg-type]
             if entry is None or not entry.wav_path.is_file():
                 raise HTTPException(status_code=404, detail=f"clip not found: {cache_hash}")
             result = svc.transcribe_file(
-                str(entry.wav_path), language=language, timestamps=timestamps
+                str(entry.wav_path),
+                language=language,
+                timestamps=timestamps,
+                diarize=diarize,
+                min_speakers=min_speakers,
+                max_speakers=max_speakers,
             )
             return AsrTranscribeResponse(**result.__dict__)
 
@@ -175,7 +203,14 @@ def transcribe(
             tmp_path = tmp.name
             shutil.copyfileobj(file.file, tmp)  # type: ignore[union-attr]
         try:
-            result = svc.transcribe_file(tmp_path, language=language, timestamps=timestamps)
+            result = svc.transcribe_file(
+                tmp_path,
+                language=language,
+                timestamps=timestamps,
+                diarize=diarize,
+                min_speakers=min_speakers,
+                max_speakers=max_speakers,
+            )
         finally:
             try:
                 Path(tmp_path).unlink(missing_ok=True)

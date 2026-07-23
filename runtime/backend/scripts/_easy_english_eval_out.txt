@@ -1,0 +1,266 @@
+Loaded the voice encoder model on cuda in 0.10 seconds.
+turns=120 speakers=[0, 1, 2, 3] ref_cues=87
+segs=114
+[Speaker 0]
+Easy English Conversations
+What's in your house?
+
+[Speaker 1]
+Hello, bully.
+
+[Speaker 2]
+Hi, Georgie!
+
+[Speaker 1]
+Look at my new house!
+Great.
+
+[Speaker 3]
+This is the living room.
+
+[Speaker 1]
+Is it?
+What?
+
+[Speaker 3]
+Why aren't you excited?
+
+[Speaker 1]
+Well...
+
+[Speaker 2]
+It's a bit empty.
+
+[Speaker 3]
+Yeah, I think you need some furniture.
+
+[Speaker 1]
+Yes, you're right.
+What do I need?
+I need a sofa.
+What else do I need?
+
+[Speaker 3]
+I need a bookshelf.
+
+[Speaker 1]
+I need a TV.
+And I need...
+A rug.
+That's perfect. So I've got a sofa.
+A bookshelf?
+a TV
+
+[Speaker 3]
+and a rug in my living room.
+
+[Speaker 2]
+That looks much better.
+
+[Speaker 1]
+I agree.
+Thanks!
+
+[Speaker 2]
+Click on the link to download a free worksheet for this episode
+
+[Speaker 1]
+episode.
+Now.
+
+[Speaker 2]
+Back to the lesson.
+
+[Speaker 3]
+This is the bedroom. What furniture do I need?
+
+[Speaker 1]
+You need a bed.
+A bird.
+You need a lamp.
+A lamp.
+
+[Speaker 2]
+You need a bedside table.
+
+[Speaker 3]
+A bedside table.
+
+[Speaker 2]
+And you need a wardrobe.
+
+[Speaker 1]
+A wardrobe?
+Thanks! So...
+
+[Speaker 3]
+I've got a bed.
+
+[Speaker 1]
+A lamp?
+A table.
+And...
+
+[Speaker 3]
+a wardrobe in my bedroom.
+This is the dining room.
+What furniture do I need here?
+
+[Speaker 2]
+You need a table.
+
+[Speaker 1]
+A table.
+you need four chairs.
+Four chairs.
+
+[Speaker 2]
+And you need some drawers.
+
+[Speaker 1]
+drawers
+Thanks!
+
+[Speaker 3]
+So, I've got a table,
+
+[Speaker 1]
+Four chairs.
+
+[Speaker 3]
+and some drawers in my dining room.
+This is the kitchen.
+What do I need here?
+You need a fridge
+
+[Speaker 1]
+A fridge.
+
+[Speaker 3]
+You need some cupboards.
+
+[Speaker 1]
+Cupboards.
+
+[Speaker 3]
+You need an oven.
+
+[Speaker 1]
+An oven.
+
+[Speaker 3]
+And you need a microwave.
+
+[Speaker 1]
+A microwave.
+
+[Speaker 3]
+I've got a fridge.
+
+[Speaker 1]
+Some cupboards?
+an oven,
+
+[Speaker 3]
+and a microwave in my kitchen.
+
+[Speaker 2]
+You can see all the episodes of Easy English Conversations in this playlist.
+
+[Speaker 1]
+Now, bye.
+
+[Speaker 2]
+Back to the episode.
+
+[Speaker 3]
+Can you remember the rooms in Georgie's house? What's this room?
+
+[Speaker 0]
+This is the living room.
+
+[Speaker 1]
+That's right.
+How about this room?
+
+[Speaker 0]
+This is the bedroom.
+
+[Speaker 1]
+Correct!
+
+[Speaker 2]
+What's this run?
+
+[Speaker 0]
+This is the dining room.
+
+[Speaker 1]
+That's right.
+
+[Speaker 3]
+And what's this room?
+
+[Speaker 0]
+This is the kitchen.
+
+[Speaker 3]
+What has Georgie got in her living room?
+
+[Speaker 0]
+She's got a sofa?
+
+[Speaker 1]
+A bookshelf.
+and a rug.
+That's right.
+
+[Speaker 2]
+What's Georgie God?
+in her bedroom.
+
+[Speaker 0]
+She's got a bed.
+
+[Speaker 1]
+A lamp.
+a bedside table and a wardrobe.
+Correct!
+
+[Speaker 2]
+What's Georgie got in her dining room?
+
+[Speaker 0]
+She's got a table.
+
+[Speaker 1]
+four chairs,
+and some drawers.
+That's right.
+
+[Speaker 3]
+What have I got in my kitchen?
+
+[Speaker 0]
+You've got a fridge?
+some cupboards
+
+[Speaker 1]
+an oven
+and a microwave.
+Correct.
+
+[Speaker 3]
+What rooms have you got in your house? And what have you got in those rooms? Tell us in the comments.
+
+[Speaker 2]
+Click here for 10 easy furniture words.
+and click here
+to subscribe to our channel.
+
+[Speaker 1]
+Bye!
+==== COVERAGE ====
+content_hit 87/87
+junkish_cues=0 []
+unique_speakers=['Speaker 0', 'Speaker 1', 'Speaker 2', 'Speaker 3']

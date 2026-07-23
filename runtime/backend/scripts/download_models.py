@@ -148,6 +148,13 @@ MODEL_CATALOG: dict[str, dict] = {
         "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
         "ignore_patterns": ["runs/*", "training_args.bin"],
     },
+    # Speaker embeddings for STT diarization (WavLM-SV). Lazy-downloaded on
+    # first Speakers run; listed so `download_models` / Downloads UI can prefetch.
+    "speaker-embed": {
+        "repo_id": "microsoft/wavlm-base-plus-sv",
+        "size": "~360 MB",
+        "label": "Speaker embeddings (diarization)",
+    },
 }
 
 

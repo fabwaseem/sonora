@@ -334,10 +334,14 @@ class WhisperEngine(AsrEngine):
         )
 
         t0 = time.perf_counter()
+        # Segment timestamps (not word): Turbo's word-level stamps are often
+        # collapsed / unusable on long audio. Diarization builds its own
+        # speaker timeline and aligns the transcript text onto it.
+        ts_mode = bool(req.timestamps or req.diarize)
         try:
             out = self._pipe(
                 wav.copy(),  # the pipeline mutates its input buffer in-place
-                return_timestamps=bool(req.timestamps),
+                return_timestamps=ts_mode,
                 generate_kwargs=generate_kwargs,
             )
         except TypeError as exc:
@@ -358,7 +362,7 @@ class WhisperEngine(AsrEngine):
             text = scrub_hallucinations(text, speech_ratio=speech_ratio)
 
         segments = (
-            _chunks_to_segments(out.get("chunks")) if req.timestamps else []
+            _chunks_to_segments(out.get("chunks")) if ts_mode else []
         )
         return AsrResult(
             text=text,

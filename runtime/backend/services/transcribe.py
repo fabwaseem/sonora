@@ -13,8 +13,10 @@ import hashlib
 import logging
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from ..core.asr import AsrRequest
@@ -47,6 +49,7 @@ class TranscribeResult:
     cache_hash: str
     cache_hit: bool = False
     segments: list[dict[str, Any]] = field(default_factory=list)
+    diarized: bool = False
 
 
 class AsrService:
@@ -136,6 +139,22 @@ class AsrService:
             "size": getattr(e, "size_label", "") or "",
             "tier": getattr(e, "tier", "") or "",
         }
+        try:
+            from ..core.asr.diarize import SPEAKER_EMBED_MODEL_ID, speaker_embed_downloaded
+
+            base["diarization"] = {
+                "available": True,
+                "downloaded": speaker_embed_downloaded(),
+                "model_id": SPEAKER_EMBED_MODEL_ID,
+                "download_key": "speaker-embed",
+            }
+        except Exception:  # noqa: BLE001
+            base["diarization"] = {
+                "available": False,
+                "downloaded": False,
+                "model_id": "",
+                "download_key": "speaker-embed",
+            }
         if engines:
             base["engines"] = engines
         return base
@@ -153,12 +172,40 @@ class AsrService:
                 h.update(chunk)
         return h.digest()
 
-    def _cache_key(self, path: Path, language: str | None, timestamps: bool) -> str:
+    def _cache_key(
+        self,
+        path: Path,
+        language: str | None,
+        timestamps: bool,
+        *,
+        diarize: bool = False,
+        min_speakers: int | None = None,
+        max_speakers: int | None = None,
+    ) -> str:
         lang = (language or "auto").strip().lower() or "auto"
         h = hashlib.sha256()
         h.update(self._stream_file_digest(path))
-        h.update(f"|{self.engine.name}|{lang}|{int(bool(timestamps))}".encode())
+        diar = int(bool(diarize))
+        mn = "" if min_speakers is None else str(int(min_speakers))
+        mx = "" if max_speakers is None else str(int(max_speakers))
+        h.update(
+            f"|{self.engine.name}|{lang}|{int(bool(timestamps))}|d{diar}|{mn}|{mx}".encode()
+        )
         return "asr-" + h.hexdigest()[:24]
+
+    @staticmethod
+    def _segment_dicts(segments: list) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for s in segments:
+            row: dict[str, Any] = {
+                "start": s.start,
+                "end": s.end,
+                "text": s.text,
+            }
+            if getattr(s, "speaker", None):
+                row["speaker"] = s.speaker
+            out.append(row)
+        return out
 
     def activate(self, name: str) -> dict[str, Any]:
         """Switch the active ASR model. Blocked while a job is running."""
@@ -307,6 +354,7 @@ class AsrService:
                         cache_hash="",
                         cache_hit=False,
                         segments=segments,
+                        diarized=False,
                     )
         finally:
             try:
@@ -319,11 +367,21 @@ class AsrService:
         path: str,
         language: str | None = None,
         timestamps: bool = False,
+        *,
+        diarize: bool = False,
+        min_speakers: int | None = None,
+        max_speakers: int | None = None,
     ) -> TranscribeResult:
         self._begin_job()
         try:
             return self._transcribe_file_body(
-                path, language=language, timestamps=timestamps, use_cache=True
+                path,
+                language=language,
+                timestamps=timestamps,
+                use_cache=True,
+                diarize=diarize,
+                min_speakers=min_speakers,
+                max_speakers=max_speakers,
             )
         finally:
             self._end_job()
@@ -337,7 +395,15 @@ class AsrService:
         use_cache: bool = True,
         dictate: bool = False,
         prompt: str | None = None,
+        diarize: bool = False,
+        min_speakers: int | None = None,
+        max_speakers: int | None = None,
     ) -> TranscribeResult:
+        # Diarization needs timed spans; force timestamps when speakers are on.
+        want_diarize = bool(diarize) and not dictate
+        if want_diarize:
+            timestamps = True
+
         p = Path(path)
         ext = p.suffix.lower()
         if ext not in ALLOWED_EXT:
@@ -372,7 +438,14 @@ class AsrService:
 
         self._raise_if_cancelled()
 
-        key = self._cache_key(p, language, timestamps)
+        key = self._cache_key(
+            p,
+            language,
+            timestamps,
+            diarize=want_diarize,
+            min_speakers=min_speakers,
+            max_speakers=max_speakers,
+        )
         if use_cache and self._cache is not None and self._cache.enabled:
             hit = self._cache.get(key)
             if hit is not None:
@@ -384,6 +457,7 @@ class AsrService:
                     cache_hash=key,
                     cache_hit=True,
                     segments=hit.get("segments", []),
+                    diarized=bool(hit.get("diarized", False)),
                 )
 
         # Fail fast on overlong video when ffprobe is available.
@@ -418,23 +492,70 @@ class AsrService:
         try:
             self._raise_if_cancelled()
             sf.write(tmp_path, wav, _SAMPLE_RATE)
-            req = AsrRequest(
-                audio_path=tmp_path,
-                language=language,
-                timestamps=timestamps,
-                dictate=dictate,
-                prompt=prompt,
-            )
-            try:
-                res = self._gate.run(
-                    self.engine.transcribe, req, timeout=self._timeout_s
+
+            if want_diarize:
+                # ElevenLabs-style: discover speaker turns, then Whisper each
+                # slice in isolation (far more accurate than slicing one transcript).
+                from ..core.asr.diarize import diarize_transcribe, format_diarized_text
+
+                def _diarize_job():
+                    return diarize_transcribe(
+                        wav,
+                        self.engine.transcribe,
+                        language=language,
+                        min_speakers=min_speakers,
+                        max_speakers=max_speakers,
+                        cancel_check=self._raise_if_cancelled,
+                    )
+
+                t0 = time.perf_counter()
+                try:
+                    segs = self._gate.run(_diarize_job, timeout=self._timeout_s)
+                except concurrent.futures.TimeoutError as exc:
+                    raise BackendError(
+                        "speaker diarization timed out",
+                        code="asr_timeout",
+                        http_status=504,
+                    ) from exc
+                inference_ms = int((time.perf_counter() - t0) * 1000)
+                diarized = any(getattr(s, "speaker", None) for s in segs)
+                text = format_diarized_text(segs) if diarized else " ".join(
+                    (s.text or "").strip() for s in segs
                 )
-            except concurrent.futures.TimeoutError as exc:
-                raise BackendError(
-                    "transcription timed out",
-                    code="asr_timeout",
-                    http_status=504,
-                ) from exc
+                # Language: prefer caller override, else default en for diarize path.
+                lang_out = (language or "").strip().lower() or "en"
+                duration_sec = len(wav) / float(_SAMPLE_RATE)
+                res = SimpleNamespace(
+                    text=text,
+                    language=lang_out,
+                    duration_sec=duration_sec,
+                    inference_ms=inference_ms,
+                    segments=segs,
+                )
+            else:
+                req = AsrRequest(
+                    audio_path=tmp_path,
+                    language=language,
+                    timestamps=timestamps,
+                    dictate=dictate,
+                    prompt=prompt,
+                    diarize=False,
+                    min_speakers=min_speakers,
+                    max_speakers=max_speakers,
+                )
+                try:
+                    res = self._gate.run(
+                        self.engine.transcribe, req, timeout=self._timeout_s
+                    )
+                except concurrent.futures.TimeoutError as exc:
+                    raise BackendError(
+                        "transcription timed out",
+                        code="asr_timeout",
+                        http_status=504,
+                    ) from exc
+                diarized = False
+                text = res.text
+                segs = list(res.segments)
         finally:
             try:
                 Path(tmp_path).unlink(missing_ok=True)
@@ -444,25 +565,25 @@ class AsrService:
         # Drop late GPU output when the client cancelled mid-run.
         self._raise_if_cancelled()
 
-        segments = [
-            {"start": s.start, "end": s.end, "text": s.text} for s in res.segments
-        ]
+        segments = self._segment_dicts(segs)
         payload = {
-            "text": res.text,
+            "text": text,
             "language": res.language,
             "duration_sec": res.duration_sec,
             "inference_ms": res.inference_ms,
             "segments": segments,
+            "diarized": diarized,
         }
         if use_cache and self._cache is not None and self._cache.enabled:
             self._cache.put(key, payload)
 
         return TranscribeResult(
-            text=res.text,
+            text=text,
             language=res.language,
             duration_sec=res.duration_sec,
             inference_ms=res.inference_ms,
             cache_hash=key,
             cache_hit=False,
             segments=segments,
+            diarized=diarized,
         )

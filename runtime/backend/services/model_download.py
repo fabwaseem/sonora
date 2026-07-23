@@ -32,6 +32,7 @@ DOWNLOADABLE: frozenset[str] = frozenset(
         "voxcpm",
         "qwen",
         "xtts",
+        "speaker-embed",
     }
 ) | asr_download_keys()
 
