@@ -17,7 +17,21 @@ export interface DictationPrefs {
   mode: DictationMode;
   /** ASR engine catalog key, or "" to use active studio model */
   model: string;
+  /**
+   * Forced ASR language code, or "" for robust auto-detect.
+   * When empty, detection locks for the session after the first confident take.
+   */
   language: string;
+  /**
+   * After auto-detect, keep using that language for later takes (avoids
+   * English/Urdu flip-flopping mid-session).
+   */
+  lockDetectedLanguage: boolean;
+  /**
+   * Optional allowlist for auto-detect (e.g. ["en","ur","hi"]).
+   * Empty = all Whisper languages. Sister-language confusion respects this.
+   */
+  autoLanguageHints: string[];
   injectMethod: InjectMethod;
   /** Require an editable-looking focus target before listening */
   requireTextFocus: boolean;
@@ -26,7 +40,7 @@ export interface DictationPrefs {
   autoCapitalize: boolean;
   /** Strip um/uh/erm filler words */
   removeFillers: boolean;
-  /** Boundary-safe "new line" / "new paragraph" / "bullet point" */
+  /** Voice commands: new line, undo, select previous paragraph, punctuation, … */
   spokenCommands: boolean;
   /**
    * Seconds of silence before sealing an utterance.
@@ -74,7 +88,7 @@ export interface DictationPrefs {
 
 const KEY = "vs.dictation.prefs";
 /** Bump when shipping new premium defaults so older installs adopt them once. */
-const PREFS_VERSION = 2;
+const PREFS_VERSION = 3;
 const VERSION_KEY = "vs.dictation.prefs.version";
 
 export const DEFAULT_DICTATION_PREFS: DictationPrefs = {
@@ -83,6 +97,8 @@ export const DEFAULT_DICTATION_PREFS: DictationPrefs = {
   mode: "toggle",
   model: "",
   language: "",
+  lockDetectedLanguage: true,
+  autoLanguageHints: ["en", "ur", "hi"],
   injectMethod: "auto",
   requireTextFocus: true,
   soundFeedback: true,
@@ -136,6 +152,13 @@ export function readDictationPrefs(): DictationPrefs {
           .filter((p) => p.exe)
           .slice(0, 50)
       : [];
+    const hints = Array.isArray(parsed.autoLanguageHints)
+      ? parsed.autoLanguageHints
+          .map((h) => String(h || "").trim().toLowerCase())
+          .filter(Boolean)
+          .slice(0, 24)
+      : DEFAULT_DICTATION_PREFS.autoLanguageHints;
+
     const prefs: DictationPrefs = {
       ...DEFAULT_DICTATION_PREFS,
       ...parsed,
@@ -151,6 +174,11 @@ export function readDictationPrefs(): DictationPrefs {
         typeof parsed.ringBufferSec === "number"
           ? parsed.ringBufferSec
           : DEFAULT_DICTATION_PREFS.ringBufferSec,
+      lockDetectedLanguage:
+        typeof parsed.lockDetectedLanguage === "boolean"
+          ? parsed.lockDetectedLanguage
+          : DEFAULT_DICTATION_PREFS.lockDetectedLanguage,
+      autoLanguageHints: hints,
       appLanguageProfiles: profiles,
     };
 
@@ -160,6 +188,14 @@ export function readDictationPrefs(): DictationPrefs {
       if (prefs.silenceTimeoutSec >= 0.7) prefs.silenceTimeoutSec = 0.25;
       if (prefs.chunkMs >= 1500) prefs.chunkMs = 750;
       if (!parsed.ringBufferSec) prefs.ringBufferSec = 5;
+      if (ver < 3) {
+        if (typeof parsed.lockDetectedLanguage !== "boolean") {
+          prefs.lockDetectedLanguage = true;
+        }
+        if (!Array.isArray(parsed.autoLanguageHints)) {
+          prefs.autoLanguageHints = [...DEFAULT_DICTATION_PREFS.autoLanguageHints];
+        }
+      }
       try {
         localStorage.setItem(VERSION_KEY, String(PREFS_VERSION));
         localStorage.setItem(KEY, JSON.stringify(prefs));

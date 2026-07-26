@@ -52,6 +52,8 @@ class AsrRequest:
     # Frontend / service audio-frontend flags (engines may ignore).
     denoise: bool = False
     silero_vad: bool = True
+    # Optional allowlist for auto-detect (e.g. ["en", "ur", "hi"]).
+    language_hints: list[str] | None = None
 
 
 @dataclass
@@ -65,6 +67,8 @@ class AsrResult:
     confidence: float | None = None
     #: True when mean confidence is below the dictate threshold (~0.72).
     low_confidence: bool = False
+    #: Whisper language-id softmax score in [0, 1] when auto-detected.
+    language_confidence: float | None = None
 
 
 class AsrEngine(abc.ABC):

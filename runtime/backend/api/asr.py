@@ -116,6 +116,17 @@ def _form_bool(value: str | bool | None, default: bool) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _parse_lang_hints(raw: str | None) -> list[str] | None:
+    if not raw or not str(raw).strip():
+        return None
+    out = [
+        p.strip().lower()
+        for p in str(raw).replace(";", ",").split(",")
+        if p.strip()
+    ]
+    return out or None
+
+
 @router.post("/api/asr/dictate", response_model=AsrTranscribeResponse)
 def dictate(
     file: UploadFile = File(...),
@@ -123,6 +134,7 @@ def dictate(
     prompt: str | None = Form(None),
     denoise: str | None = Form(None),
     silero_vad: str | None = Form(None),
+    language_hints: str | None = Form(None),
     svc=Depends(get_asr_service),
 ) -> AsrTranscribeResponse:
     """Short-clip dictation for global voice typing (no timestamps / cache)."""
@@ -137,6 +149,7 @@ def dictate(
             prompt=prompt,
             denoise=_form_bool(denoise, False),
             silero_vad=_form_bool(silero_vad, True),
+            language_hints=_parse_lang_hints(language_hints),
         )
     except Exception:
         log.exception(

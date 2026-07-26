@@ -34,6 +34,7 @@ pub fn run() {
             dictation::dictation_read_focused_text,
             dictation::dictation_asr_dictate,
             dictation::dictation_inject_text,
+            dictation::dictation_send_hotkey,
             dictation::dictation_foreground_monitor,
             dictation::dictation_show_overlay,
             dictation::dictation_hide_overlay,

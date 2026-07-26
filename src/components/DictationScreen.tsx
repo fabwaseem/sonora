@@ -33,7 +33,19 @@ import {
   type DictationStats,
 } from "@/lib/dictationStore";
 import { probeOllama } from "@/lib/dictationCleanup";
+import {
+  voiceCommandsByCategory,
+  type VoiceCommandCategory,
+} from "@/lib/dictationVoiceCommands";
 import { cn } from "@/lib/utils";
+
+const VOICE_CAT_LABELS: Record<VoiceCommandCategory, string> = {
+  format: "Format",
+  punctuation: "Punctuation",
+  edit: "Edit",
+  select: "Selection",
+  nav: "Navigation",
+};
 
 type Tab = "home" | "history" | "dictionary" | "settings";
 
@@ -170,7 +182,7 @@ export function DictationScreen({
   ];
 
   const langOptions = [
-    { value: "", label: "Auto-detect (all languages)" },
+    { value: "", label: "Auto-detect (robust, session lock)" },
     ...(asrLanguages.length
       ? asrLanguages.map((l) => ({
           value: l.code,
@@ -181,6 +193,19 @@ export function DictationScreen({
           { value: "ur", label: "Urdu" },
           { value: "hi", label: "Hindi" },
         ]),
+  ];
+
+  const hintOptions = [
+    { value: "en", label: "English" },
+    { value: "ur", label: "Urdu" },
+    { value: "hi", label: "Hindi" },
+    { value: "ar", label: "Arabic" },
+    { value: "fa", label: "Persian" },
+    { value: "es", label: "Spanish" },
+    { value: "fr", label: "French" },
+    { value: "de", label: "German" },
+    { value: "zh", label: "Chinese" },
+    { value: "ja", label: "Japanese" },
   ];
 
   const activeIdx = TABS.findIndex((t) => t.id === tab);
@@ -640,7 +665,65 @@ export function DictationScreen({
                 onChange={(v) => patch({ language: v })}
                 options={langOptions}
               />
+              <p className="mt-1.5 text-[11px] text-[var(--color-faint)]">
+                Auto-detect scores Whisper language-id, remaps ar/fa↔ur
+                confusions, locks the session language, and strips mixed-script
+                junk so takes stay clean.
+              </p>
             </label>
+
+            {!prefs.language ? (
+              <>
+                <label className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
+                  <span className="text-[13px] text-[var(--color-fg)]">
+                    Lock language after first detection
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={prefs.lockDetectedLanguage}
+                    onChange={(e) =>
+                      patch({ lockDetectedLanguage: e.target.checked })
+                    }
+                  />
+                </label>
+
+                <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
+                  <div className="text-[13px] text-[var(--color-fg)]">
+                    Auto-detect language hints
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                    Prefer these when Whisper is unsure (empty = all languages).
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {hintOptions.map((h) => {
+                      const on = prefs.autoLanguageHints.includes(h.value);
+                      return (
+                        <button
+                          key={h.value}
+                          type="button"
+                          onClick={() => {
+                            const set = new Set(prefs.autoLanguageHints);
+                            if (on) set.delete(h.value);
+                            else set.add(h.value);
+                            patch({
+                              autoLanguageHints: [...set],
+                            });
+                          }}
+                          className={cn(
+                            "rounded-md border px-2 py-1 text-[11px]",
+                            on
+                              ? "border-[var(--color-accent)]/50 bg-[var(--color-accent)]/15 text-[var(--color-fg)]"
+                              : "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)]",
+                          )}
+                        >
+                          {h.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            ) : null}
 
             <label className="block">
               <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
@@ -738,8 +821,11 @@ export function DictationScreen({
               [
                 ["requireTextFocus", "Require text field focus"],
                 ["removeFillers", "Remove filler words (um, uh)"],
-                ["spokenCommands", "Spoken commands (new line / paragraph)"],
-                ["autoPunctuation", "Spoken punctuation (period, comma…)"],
+                [
+                  "spokenCommands",
+                  "Voice commands (new line, undo, select…)",
+                ],
+                ["autoPunctuation", "Spoken punctuation (when commands off)"],
                 ["autoCapitalize", "Auto-capitalize"],
                 ["vadEnabled", "Client energy VAD (skip silent GPU work)"],
                 ["sileroVad", "Silero VAD on server (trim / gate clips)"],
@@ -767,6 +853,52 @@ export function DictationScreen({
                 />
               </label>
             ))}
+
+            {prefs.spokenCommands ? (
+              <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
+                <div className="text-[13px] font-medium text-[var(--color-fg)]">
+                  Voice command cheatsheet
+                </div>
+                <p className="mt-1 text-[12px] text-[var(--color-muted)]">
+                  Say these alone or after your sentence. Examples: “hello new
+                  line”, “undo”, “select previous paragraph”.
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  {(
+                    Object.entries(voiceCommandsByCategory()) as [
+                      VoiceCommandCategory,
+                      ReturnType<typeof voiceCommandsByCategory>[VoiceCommandCategory],
+                    ][]
+                  ).map(([cat, cmds]) => (
+                    <div key={cat}>
+                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--color-faint)]">
+                        {VOICE_CAT_LABELS[cat]}
+                      </div>
+                      <ul className="space-y-1 text-[12px] text-[var(--color-muted)]">
+                        {cmds.slice(0, cat === "punctuation" ? 8 : 99).map((c) => (
+                          <li key={c.id}>
+                            <span className="text-[var(--color-fg)]">
+                              {c.phrases[0]}
+                            </span>
+                            {c.phrases.length > 1 ? (
+                              <span className="text-[var(--color-faint)]">
+                                {" "}
+                                / {c.phrases[1]}
+                              </span>
+                            ) : null}
+                          </li>
+                        ))}
+                        {cat === "punctuation" && cmds.length > 8 ? (
+                          <li className="text-[var(--color-faint)]">
+                            + period, comma, quotes, brackets, @ # _ / …
+                          </li>
+                        ) : null}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             {prefs.cleanupOnLowConfidence || prefs.llmCleanup ? (
               <label className="block">

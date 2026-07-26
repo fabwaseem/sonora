@@ -23,7 +23,9 @@ mod win {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
+        VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
+        VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowTextW,
@@ -191,6 +193,91 @@ mod win {
         unsafe {
             let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
         }
+    }
+
+    fn vk_named(name: &str) -> Option<VIRTUAL_KEY> {
+        match name {
+            "ctrl" | "control" => Some(VK_CONTROL),
+            "shift" => Some(VK_SHIFT),
+            "alt" | "menu" => Some(VK_MENU),
+            "enter" | "return" => Some(VK_RETURN),
+            "tab" => Some(VK_TAB),
+            "backspace" | "back" => Some(VK_BACK),
+            "delete" | "del" => Some(VK_DELETE),
+            "left" => Some(VK_LEFT),
+            "right" => Some(VK_RIGHT),
+            "up" => Some(VK_UP),
+            "down" => Some(VK_DOWN),
+            "home" => Some(VK_HOME),
+            "end" => Some(VK_END),
+            "pageup" | "prior" => Some(VK_PRIOR),
+            "pagedown" | "next" | "pgdn" => Some(VK_NEXT),
+            "space" => Some(VIRTUAL_KEY(0x20)),
+            "escape" | "esc" => Some(VIRTUAL_KEY(0x1B)),
+            s if s.len() == 1 => {
+                let c = s.chars().next()?.to_ascii_uppercase();
+                if c.is_ascii_alphabetic() {
+                    Some(VIRTUAL_KEY(c as u16))
+                } else if c.is_ascii_digit() {
+                    Some(VIRTUAL_KEY(c as u16))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn key_event(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    /// Send a chord like `ctrl+shift+left` or a sequence joined later by the caller.
+    pub fn send_hotkey(chord: &str) -> Result<(), String> {
+        let chord = chord.trim().to_lowercase();
+        if chord.is_empty() {
+            return Ok(());
+        }
+        release_stuck_modifiers();
+        let parts: Vec<&str> = chord.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let mut vks: Vec<VIRTUAL_KEY> = Vec::with_capacity(parts.len());
+        for p in &parts {
+            let vk = vk_named(p).ok_or_else(|| format!("Unknown key in chord: {p}"))?;
+            vks.push(vk);
+        }
+        // Press modifiers then key; release in reverse.
+        let mut events: Vec<INPUT> = Vec::with_capacity(vks.len() * 2);
+        for vk in &vks {
+            events.push(key_event(*vk, false));
+        }
+        for vk in vks.iter().rev() {
+            events.push(key_event(*vk, true));
+        }
+        unsafe {
+            let sent = SendInput(&events, std::mem::size_of::<INPUT>() as i32);
+            if sent == 0 {
+                return Err("SendInput failed for hotkey".into());
+            }
+        }
+        Ok(())
     }
 
     pub fn inject_unicode(text: &str) -> Result<(), String> {
@@ -558,6 +645,7 @@ pub async fn dictation_asr_dictate(
     prompt: Option<String>,
     silero_vad: Option<bool>,
     denoise: Option<bool>,
+    language_hints: Option<String>,
 ) -> Result<serde_json::Value, String> {
     if wav_bytes.is_empty() {
         return Err("Empty audio clip".into());
@@ -576,6 +664,9 @@ pub async fn dictation_asr_dictate(
     }
     if let Some(p) = prompt.as_deref().filter(|s| !s.is_empty()) {
         form = form.text("prompt", p.to_string());
+    }
+    if let Some(hints) = language_hints.as_deref().filter(|s| !s.is_empty()) {
+        form = form.text("language_hints", hints.to_string());
     }
     form = form.text(
         "silero_vad",
@@ -662,6 +753,20 @@ pub fn dictation_inject_text(text: String, method: Option<String>) -> Result<(),
     {
         let _ = method;
         Err("Dictation inject is only supported on Windows".into())
+    }
+}
+
+/// Send an editor hotkey chord (`ctrl+z`, `ctrl+shift+up`, `backspace`, …).
+#[tauri::command]
+pub fn dictation_send_hotkey(chord: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::send_hotkey(&chord)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = chord;
+        Err("Dictation hotkeys are only supported on Windows".into())
     }
 }
 

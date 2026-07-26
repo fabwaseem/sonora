@@ -192,6 +192,7 @@ class AsrTranscribeResponse(BaseModel):
     diarized: bool = False
     confidence: float | None = None
     low_confidence: bool = False
+    language_confidence: float | None = None
 
 
 class VoiceTranscribeBody(BaseModel):

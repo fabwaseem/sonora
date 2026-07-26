@@ -56,6 +56,101 @@ def _lang_from_token(token: str | None) -> str:
     return token.strip().lstrip("<|").rstrip("|>").strip()
 
 
+# Script families for post-ASR cleanup (avoid Latin/Arabic mixed junk).
+_LANG_SCRIPT = {
+    "en": "latin",
+    "es": "latin",
+    "fr": "latin",
+    "de": "latin",
+    "it": "latin",
+    "pt": "latin",
+    "nl": "latin",
+    "pl": "latin",
+    "tr": "latin",
+    "ur": "arabic",
+    "ar": "arabic",
+    "fa": "arabic",
+    "ps": "arabic",
+    "hi": "devanagari",
+    "mr": "devanagari",
+    "ne": "devanagari",
+    "zh": "cjk",
+    "ja": "cjk",
+    "ko": "cjk",
+    "ru": "cyrillic",
+    "uk": "cyrillic",
+}
+
+_SCRIPT_RANGES = {
+    "latin": [(0x0041, 0x024F), (0x1E00, 0x1EFF)],
+    "arabic": [
+        (0x0600, 0x06FF),
+        (0x0750, 0x077F),
+        (0x08A0, 0x08FF),
+        (0xFB50, 0xFDFF),
+        (0xFE70, 0xFEFF),
+    ],
+    "devanagari": [(0x0900, 0x097F)],
+    "cjk": [
+        (0x3040, 0x30FF),
+        (0x3400, 0x4DBF),
+        (0x4E00, 0x9FFF),
+        (0xAC00, 0xD7AF),
+    ],
+    "cyrillic": [(0x0400, 0x04FF)],
+}
+
+# Sister-language confusion on short clips (Whisper classic).
+_CONFUSION_ALTS = {
+    "ar": ("ur", "fa"),
+    "fa": ("ur", "ar"),
+    "ur": ("ar", "fa"),
+}
+
+
+def _char_script(ch: str) -> str | None:
+    o = ord(ch)
+    for name, ranges in _SCRIPT_RANGES.items():
+        for lo, hi in ranges:
+            if lo <= o <= hi:
+                return name
+    if ch.isalpha():
+        return "other"
+    return None
+
+
+def _enforce_script(text: str, language: str) -> str:
+    """Drop letters outside the language's primary script (keep punct/digits)."""
+    fam = _LANG_SCRIPT.get((language or "").strip().lower())
+    if not fam or not text:
+        return text
+    counts: dict[str, int] = {}
+    for ch in text:
+        s = _char_script(ch)
+        if s:
+            counts[s] = counts.get(s, 0) + 1
+    total = sum(counts.values())
+    if total < 4:
+        return text
+    primary = counts.get(fam, 0)
+    if primary / total >= 0.92:
+        return text
+
+    out: list[str] = []
+    for ch in text:
+        s = _char_script(ch)
+        if s is None or s == fam:
+            out.append(ch)
+        # drop foreign letters
+    cleaned = "".join(out)
+    # Collapse leftover spaces from removed tokens.
+    import re
+
+    cleaned = re.sub(r"[^\S\n]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
 def _chunks_to_segments(chunks: list[dict[str, Any]] | None) -> list[AsrSegment]:
     """Map the pipeline's `chunks` to AsrSegments.
 
@@ -231,14 +326,143 @@ class WhisperEngine(AsrEngine):
             info["specialized_language"] = self._specialized_language
         return info
 
-    def _resolve_language(self, req_language: str | None, wav) -> str:
-        """Force specialist language on Auto; avoid ar/fa mis-detect for Urdu."""
+    def _resolve_language(
+        self,
+        req_language: str | None,
+        wav,
+        *,
+        hints: list[str] | None = None,
+    ) -> tuple[str, float | None]:
+        """Return (language, detection_confidence).
+
+        Forced codes skip detection. Auto uses scored Whisper language-id with
+        sister-language correction (ar/fa/ur) and optional hint allowlist.
+        """
         language = (req_language or "").strip().lower()
         if language and language != "auto":
-            return language
+            return language, None
         if self._specialized_language:
-            return self._specialized_language
-        return self._detect_language(wav)
+            return self._specialized_language, 1.0
+        return self._detect_language_scored(wav, hints=hints)
+
+    def _detect_language_scored(
+        self,
+        wav,
+        *,
+        hints: list[str] | None = None,
+    ) -> tuple[str, float]:
+        """Softmax over Whisper language tokens → (code, confidence)."""
+        import torch
+
+        assert self._model is not None and self._processor is not None
+        device = self._device()
+        feats = self._processor(
+            wav, sampling_rate=_SAMPLE_RATE, return_tensors="pt"
+        )
+        input_features = feats.input_features.to(device, self._model.dtype)
+
+        # Prefer ≥1s of audio for stable ID (pad short clips with silence).
+        # Mel already fixed-size from feature extractor — nothing to pad here.
+
+        tokenizer = self._processor.tokenizer
+        hint_set = {
+            h.strip().lower()
+            for h in (hints or [])
+            if h and str(h).strip() and str(h).strip().lower() != "auto"
+        }
+
+        lang_pairs: list[tuple[int, str]] = []
+        lang_map = getattr(tokenizer, "lang_code_to_id", None)
+        if isinstance(lang_map, dict) and lang_map:
+            for code, tid in lang_map.items():
+                code_l = str(code).strip().lower()
+                if hint_set and code_l not in hint_set:
+                    continue
+                if isinstance(tid, int) and tid >= 0:
+                    lang_pairs.append((tid, code_l))
+        else:
+            lang_tokens = [
+                t
+                for t in tokenizer.additional_special_tokens
+                if isinstance(t, str)
+                and t.startswith("<|")
+                and t.endswith("|>")
+                and 5 <= len(t) <= 8
+            ]
+            if hint_set:
+                filtered = [
+                    t for t in lang_tokens if _lang_from_token(t) in hint_set
+                ]
+                if filtered:
+                    lang_tokens = filtered
+            for tok in lang_tokens:
+                tid = tokenizer.convert_tokens_to_ids(tok)
+                code = _lang_from_token(tok)
+                if isinstance(tid, int) and tid >= 0 and code:
+                    lang_pairs.append((tid, code))
+        if not lang_pairs:
+            # Fallback to classic detect_language()
+            code = self._detect_language(wav)
+            return code or "en", 0.5
+
+        start_id = int(
+            getattr(self._model.generation_config, "decoder_start_token_id", None)
+            or getattr(self._model.config, "decoder_start_token_id", 50258)
+        )
+        decoder_input_ids = torch.tensor(
+            [[start_id]], device=device, dtype=torch.long
+        )
+
+        with torch.no_grad():
+            logits = self._model(
+                input_features, decoder_input_ids=decoder_input_ids
+            ).logits[:, -1, :]
+
+        # Mask to language tokens only, then softmax.
+        mask = torch.full(
+            (logits.shape[-1],), float("-inf"), device=logits.device, dtype=logits.dtype
+        )
+        id_tensor = torch.tensor(
+            [tid for tid, _ in lang_pairs], device=logits.device, dtype=torch.long
+        )
+        mask.index_fill_(0, id_tensor, 0.0)
+        masked = logits[0] + mask
+        probs = torch.softmax(masked, dim=-1)
+
+        scored: list[tuple[str, float]] = []
+        for tid, code in lang_pairs:
+            scored.append((code, float(probs[tid].item())))
+        scored.sort(key=lambda x: x[1], reverse=True)
+        if not scored:
+            return "en", 0.5
+
+        top_code, top_p = scored[0]
+        second_p = scored[1][1] if len(scored) > 1 else 0.0
+
+        # Specialist / hint-aware sister-language correction.
+        alts = _CONFUSION_ALTS.get(top_code, ())
+        if alts and top_p < 0.85:
+            for alt in alts:
+                alt_p = next((p for c, p in scored if c == alt), 0.0)
+                prefer = (
+                    self._specialized_language == alt
+                    or (hint_set and alt in hint_set and top_code not in hint_set)
+                    or (hint_set and alt in hint_set and alt_p >= top_p * 0.55)
+                )
+                if prefer and alt_p >= 0.12 and (top_p - alt_p) < 0.35:
+                    log.info(
+                        "language remap %s(%.2f) → %s(%.2f)",
+                        top_code,
+                        top_p,
+                        alt,
+                        alt_p,
+                    )
+                    return alt, alt_p
+
+        # Margin penalty: close top-2 → lower confidence so UI can wait to lock.
+        margin = top_p - second_p
+        conf = top_p * (0.65 + 0.35 * min(1.0, margin * 3.0))
+        return top_code, float(max(0.0, min(1.0, conf)))
 
     def _build_generate_kwargs(
         self,
@@ -409,9 +633,12 @@ class WhisperEngine(AsrEngine):
                     segments=[],
                     confidence=None,
                     low_confidence=False,
+                    language_confidence=None,
                 )
 
-        language = self._resolve_language(req.language, wav)
+        language, lang_conf = self._resolve_language(
+            req.language, wav, hints=req.language_hints
+        )
         for_urdu = language == "ur" or self._specialized_language == "ur"
         # Live dictate: never pass prompt_ids — they repeatedly break CUDA
         # (TypeError / device mismatch). Vocab boost stays in LLM cleanup.
@@ -429,6 +656,7 @@ class WhisperEngine(AsrEngine):
             text = scrub_hallucinations(
                 (out.get("text") or "").strip(), speech_ratio=speech_ratio
             )
+            text = _enforce_script(text, language)
             # Heuristic confidence from speech ratio when token scores unavailable.
             confidence = max(0.0, min(1.0, 0.55 + 0.45 * float(speech_ratio)))
             low_confidence = confidence < _DICTATE_CONFIDENCE_FLOOR
@@ -440,6 +668,7 @@ class WhisperEngine(AsrEngine):
                 segments=[],
                 confidence=confidence,
                 low_confidence=low_confidence,
+                language_confidence=lang_conf,
             )
 
         # Segment timestamps (not word): Turbo's word-level stamps are often
@@ -461,6 +690,7 @@ class WhisperEngine(AsrEngine):
             segments=segments,
             confidence=None,
             low_confidence=False,
+            language_confidence=lang_conf,
         )
 
     def transcribe_stream(self, req: AsrRequest):
@@ -489,7 +719,9 @@ class WhisperEngine(AsrEngine):
                 )
                 return
 
-        language = self._resolve_language(req.language, wav)
+        language, _lang_conf = self._resolve_language(
+            req.language, wav, hints=req.language_hints
+        )
 
         try:
             yield from self._stream_tokens(wav, language, req, duration, speech_ratio)

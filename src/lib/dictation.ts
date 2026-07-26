@@ -21,6 +21,21 @@ import {
   type DictationPrefs,
 } from "@/lib/dictationPrefs";
 import { boostPrompt, polishTranscript } from "@/lib/dictationPolish";
+import {
+  createLanguageLockState,
+  enforceLanguageScript,
+  languageLabel,
+  observeLanguage,
+  outgoingLanguage,
+  type LanguageLockState,
+} from "@/lib/dictationLanguage";
+import {
+  parseVoiceCommands,
+  segmentsHaveContent,
+  segmentsTypedText,
+  voiceCommandBoostWords,
+  type VoiceSegment,
+} from "@/lib/dictationVoiceCommands";
 import { EnergyVad, PcmRingBuffer } from "@/lib/dictationRingBuffer";
 import {
   createSpeechGateState,
@@ -138,6 +153,8 @@ class DictationController {
   private spokeInUtterance = false;
   /** Language locked for this utterance (from prefs or first ASR detect). */
   private lockedLanguage: string | null = null;
+  /** Sticky auto-detect lock across takes (survives start/stop). */
+  private langLock: LanguageLockState = createLanguageLockState();
   /** Running estimate of speech / total frames in current buffer. */
   private speechFrames = 0;
   private totalFrames = 0;
@@ -160,6 +177,8 @@ class DictationController {
   private sessionChunks: Float32Array[] = [];
   /** While true, overlay stays frozen on Listening… (no partials/errors/levels). */
   private overlayFrozen = false;
+  /** True when the take ran edit hotkeys (undo/select/…) even with no typed words. */
+  private sessionDidEdit = false;
 
   setBackendUrl(url: string) {
     this.backendUrl = url.replace(/\/$/, "");
@@ -216,6 +235,7 @@ class DictationController {
 
   updatePrefs(next: DictationPrefs) {
     const modelChanged = next.model !== this.prefs.model;
+    const langForcedChanged = next.language !== this.prefs.language;
     const micChanged =
       next.floatingMic !== this.prefs.floatingMic ||
       next.enabled !== this.prefs.enabled;
@@ -223,6 +243,13 @@ class DictationController {
       next.startWithWindows !== this.prefs.startWithWindows;
     this.prefs = next;
     writeDictationPrefs(next);
+    if (langForcedChanged) {
+      // Reset sticky detect when the user changes the language picker.
+      this.langLock = createLanguageLockState(
+        next.language?.trim() || null,
+      );
+      this.lockedLanguage = this.langLock.forced;
+    }
     void this.syncHotkey();
     void invoke("dictation_set_close_to_tray", {
       enabled: next.closeToTray,
@@ -292,6 +319,8 @@ class DictationController {
 
   async init() {
     this.prefs = readDictationPrefs();
+    this.langLock = createLanguageLockState(this.prefs.language?.trim() || null);
+    this.lockedLanguage = this.langLock.forced;
     await this.syncHotkey();
     this.unlistenTray = await listen("dictation://toggle", () => {
       void this.toggle();
@@ -470,6 +499,7 @@ class DictationController {
     this.sessionPrefix = "";
     this.committed = "";
     this.lastFull = "";
+    this.sessionDidEdit = false;
     this.spokeInUtterance = false;
     this.speechFrames = 0;
     this.totalFrames = 0;
@@ -481,8 +511,22 @@ class DictationController {
       );
       this.sessionApp = (fg.exe || "").slice(0, 80);
       this.sessionTitle = (fg.title || "").slice(0, 160);
+      const appLang = languageForApp(fg.exe || "", this.prefs).trim();
+      const forced = (appLang || this.prefs.language || "").trim();
+      if (forced) {
+        this.langLock = createLanguageLockState(forced);
+      } else if (!this.langLock.forced && !this.langLock.sticky) {
+        this.langLock = createLanguageLockState(null);
+      } else {
+        // Keep sticky auto-detect; clear only a stale forced code.
+        this.langLock = {
+          ...this.langLock,
+          forced: null,
+        };
+      }
       this.lockedLanguage =
-        languageForApp(fg.exe || "", this.prefs) || null;
+        outgoingLanguage(this.langLock, this.prefs.lockDetectedLanguage) ||
+        null;
       if (this.prefs.contextInjection) {
         this.sessionContextWords = extractContextWords(
           this.sessionTitle,
@@ -490,7 +534,11 @@ class DictationController {
         );
       }
     } catch {
-      this.lockedLanguage = this.prefs.language?.trim() || null;
+      const forced = (this.prefs.language || "").trim();
+      if (forced) this.langLock = createLanguageLockState(forced);
+      this.lockedLanguage =
+        outgoingLanguage(this.langLock, this.prefs.lockDetectedLanguage) ||
+        null;
     }
 
     this.sessionChunks = [];
@@ -632,6 +680,41 @@ class DictationController {
     return this.speechFrames / this.totalFrames;
   }
 
+  private async executeVoiceSegments(
+    segments: VoiceSegment[],
+  ): Promise<{ typed: string; didEdit: boolean }> {
+    let didEdit = false;
+    const sleep = (ms: number) =>
+      new Promise<void>((r) => window.setTimeout(r, ms));
+
+    for (const seg of segments) {
+      if (seg.kind === "text") {
+        if (!seg.text) continue;
+        await invoke("dictation_inject_text", {
+          text: seg.text,
+          method: this.prefs.injectMethod,
+        });
+        await sleep(20);
+        continue;
+      }
+      for (const chord of seg.chords) {
+        await invoke("dictation_send_hotkey", { chord });
+        didEdit = true;
+        await sleep(35);
+      }
+    }
+    return { typed: segmentsTypedText(segments), didEdit };
+  }
+
+  private languageHintsCsv(): string | null {
+    const hints = (this.prefs.autoLanguageHints || [])
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
+    // Only send hints when auto-detecting (no forced language).
+    if (this.lockedLanguage) return null;
+    return hints.length ? hints.join(",") : null;
+  }
+
   private async dictateViaRust(
     wavBytes: Uint8Array,
     lang: string,
@@ -641,6 +724,7 @@ class DictationController {
     language?: string;
     confidence?: number | null;
     low_confidence?: boolean;
+    language_confidence?: number | null;
   } | null> {
     try {
       const data = await invoke<{
@@ -648,6 +732,7 @@ class DictationController {
         language?: string;
         confidence?: number | null;
         low_confidence?: boolean;
+        language_confidence?: number | null;
       }>("dictation_asr_dictate", {
         backendUrl: this.backendUrl,
         wavBytes: Array.from(wavBytes),
@@ -655,6 +740,7 @@ class DictationController {
         prompt: prompt || null,
         sileroVad: this.prefs.sileroVad,
         denoise: this.prefs.deepFilterDenoise,
+        languageHints: this.languageHintsCsv(),
       });
       return data ?? null;
     } catch (err) {
@@ -672,7 +758,10 @@ class DictationController {
     language?: string;
     confidence?: number | null;
     low_confidence?: boolean;
+    language_confidence?: number | null;
   } | null> {
+    const hints = this.languageHintsCsv();
+    if (hints) fd.append("language_hints", hints);
     const res = await apiFetch(this.asrUrl("/asr/dictate"), {
       method: "POST",
       body: fd,
@@ -694,6 +783,7 @@ class DictationController {
       language?: string;
       confidence?: number | null;
       low_confidence?: boolean;
+      language_confidence?: number | null;
     };
   }
 
@@ -737,21 +827,24 @@ class DictationController {
     const text = this.sessionInjected.trim() || this.committed.trim();
     const words = countWords(text);
     const hadError = !!this.status.error;
+    const didEdit = this.sessionDidEdit;
 
-    if (text && words > 0) {
-      addHistoryEntry({
-        text,
-        durationMs,
-        words,
-        wpm: durationMs > 0 ? Math.round(words / (durationMs / 60000)) : 0,
-        app: this.sessionApp || this.sessionTitle,
-        engine: this.prefs.model || "asr",
-        procMs: this.sessionProcMs,
-        status: "injected",
-      });
-      notifyStoreChanged();
-      if (this.prefs.autoLearn) {
-        this.scheduleAutoLearn(text);
+    if (didEdit || text.length > 0) {
+      if (words > 0) {
+        addHistoryEntry({
+          text,
+          durationMs,
+          words,
+          wpm: durationMs > 0 ? Math.round(words / (durationMs / 60000)) : 0,
+          app: this.sessionApp || this.sessionTitle,
+          engine: this.prefs.model || "asr",
+          procMs: this.sessionProcMs,
+          status: "injected",
+        });
+        notifyStoreChanged();
+        if (this.prefs.autoLearn) {
+          this.scheduleAutoLearn(text);
+        }
       }
       this.setStatus(
         {
@@ -822,6 +915,7 @@ class DictationController {
     this.sessionProcMs = 0;
     this.sessionContextWords = [];
     this.sessionChunks = [];
+    this.sessionDidEdit = false;
     this.overlayFrozen = false;
   }
 
@@ -862,8 +956,15 @@ class DictationController {
       if (this.prefs.vadEnabled && (ratio < 0.05 || gate.skip)) return;
 
       const wavBytes = encodeWavBytes(mono16, 16000);
-      const lang = this.lockedLanguage || this.prefs.language || "";
-      const prompt = boostPrompt(this.knownWords());
+      const lang = outgoingLanguage(
+        this.langLock,
+        this.prefs.lockDetectedLanguage,
+      );
+      this.lockedLanguage = lang || null;
+      const boost = this.prefs.spokenCommands
+        ? [...this.knownWords(), ...voiceCommandBoostWords()]
+        : this.knownWords();
+      const prompt = boostPrompt(boost);
 
       let data = await this.dictateViaRust(wavBytes, lang, prompt);
       if (!data) {
@@ -880,8 +981,33 @@ class DictationController {
         data = await this.dictateOnce(fd);
       }
       if (gen !== this.gen || !data) return;
-      if (data.language && !this.lockedLanguage) {
-        this.lockedLanguage = data.language;
+
+      if (data.language) {
+        this.langLock = observeLanguage(
+          this.langLock,
+          {
+            code: data.language,
+            confidence:
+              typeof data.language_confidence === "number"
+                ? data.language_confidence
+                : null,
+          },
+          {
+            lockEnabled: this.prefs.lockDetectedLanguage,
+            preferred: this.prefs.autoLanguageHints,
+          },
+        );
+        this.lockedLanguage =
+          outgoingLanguage(this.langLock, this.prefs.lockDetectedLanguage) ||
+          data.language;
+        console.info(
+          "[dictation] language",
+          languageLabel(this.lockedLanguage || data.language),
+          "conf=",
+          data.language_confidence ?? "n/a",
+          "sticky=",
+          this.langLock.sticky,
+        );
       }
 
       const floor = this.prefs.confidenceThreshold || 0.72;
@@ -891,15 +1017,26 @@ class DictationController {
         Boolean(data.low_confidence) ||
         (conf != null && conf < floor);
 
+      // Polish text first; voice-command parsing runs after (handles undo/select/…).
       let text = polishTranscript((data.text ?? "").trim(), {
         removeFillers: this.prefs.removeFillers,
-        spokenCommands: this.prefs.spokenCommands,
-        autoPunctuation: this.prefs.autoPunctuation,
+        spokenCommands: false,
+        autoPunctuation:
+          this.prefs.autoPunctuation && !this.prefs.spokenCommands,
         autoCapitalize: this.prefs.autoCapitalize,
         dictionary: this.dictionary,
         speechRatio: ratio,
       });
       text = scrubDictationText(text, ratio);
+      const enforceLang = this.lockedLanguage || data.language || "";
+      if (enforceLang) {
+        text = enforceLanguageScript(text, enforceLang, {
+          keepLatinCommands: this.prefs.spokenCommands,
+          commandPhrases: voiceCommandBoostWords().flatMap((p) =>
+            p.split(/\s+/),
+          ),
+        });
+      }
       if (!text) return;
       if (prompt && matchesDictionaryPrompt(text, prompt)) return;
 
@@ -910,7 +1047,7 @@ class DictationController {
         const cleaned = await cleanupTranscript(
           {
             transcript: text,
-            language: lang || undefined,
+            language: this.lockedLanguage || lang || data.language || undefined,
             app: this.sessionApp || undefined,
             title: this.sessionTitle || undefined,
             knownWords: this.knownWords(),
@@ -933,7 +1070,7 @@ class DictationController {
         if (cleaned.text) {
           text = polishTranscript(cleaned.text, {
             removeFillers: false,
-            spokenCommands: this.prefs.spokenCommands,
+            spokenCommands: false,
             autoPunctuation: false,
             autoCapitalize: this.prefs.autoCapitalize,
             dictionary: this.dictionary,
@@ -944,14 +1081,24 @@ class DictationController {
 
       if (!text.trim() || isHallucinationDelta(text, ratio)) return;
 
-      this.muteHotkeyBriefly();
-      await invoke("dictation_inject_text", {
-        text,
-        method: this.prefs.injectMethod,
-      });
-      this.committed = text;
-      this.sessionInjected = text;
-      this.lastFull = text;
+      this.muteHotkeyBriefly(600);
+      let typed = text;
+      if (this.prefs.spokenCommands) {
+        const segments = parseVoiceCommands(text);
+        if (!segmentsHaveContent(segments)) return;
+        const result = await this.executeVoiceSegments(segments);
+        typed = result.typed;
+        this.sessionDidEdit = result.didEdit;
+        if (!typed.trim() && !result.didEdit) return;
+      } else {
+        await invoke("dictation_inject_text", {
+          text,
+          method: this.prefs.injectMethod,
+        });
+      }
+      this.committed = typed;
+      this.sessionInjected = typed;
+      this.lastFull = typed;
       this.sessionProcMs += Math.max(0, Math.round(performance.now() - t0));
     } catch (err) {
       if (gen !== this.gen) return;

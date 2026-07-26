@@ -52,6 +52,7 @@ class TranscribeResult:
     diarized: bool = False
     confidence: float | None = None
     low_confidence: bool = False
+    language_confidence: float | None = None
 
 
 class AsrService:
@@ -259,6 +260,7 @@ class AsrService:
         *,
         denoise: bool = False,
         silero_vad: bool = True,
+        language_hints: list[str] | None = None,
     ) -> TranscribeResult:
         """Fast path for global dictation: short clips, no result cache, anti-hallucination."""
         self._begin_job()
@@ -276,6 +278,7 @@ class AsrService:
                     prompt=prompt,
                     denoise=denoise,
                     silero_vad=silero_vad,
+                    language_hints=language_hints,
                 )
             finally:
                 self._max_duration_sec = prev
@@ -441,6 +444,7 @@ class AsrService:
         max_speakers: int | None = None,
         denoise: bool = False,
         silero_vad: bool = True,
+        language_hints: list[str] | None = None,
     ) -> TranscribeResult:
         # Diarization needs timed spans; force timestamps when speakers are on.
         want_diarize = bool(diarize) and not dictate
@@ -607,6 +611,7 @@ class AsrService:
                     max_speakers=max_speakers,
                     denoise=denoise,
                     silero_vad=silero_vad,
+                    language_hints=language_hints,
                 )
                 try:
                     res = self._gate.run(
@@ -653,4 +658,5 @@ class AsrService:
             diarized=diarized,
             confidence=getattr(res, "confidence", None),
             low_confidence=bool(getattr(res, "low_confidence", False)),
+            language_confidence=getattr(res, "language_confidence", None),
         )
