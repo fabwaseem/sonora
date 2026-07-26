@@ -23,6 +23,8 @@ export interface DictationHistoryEntry {
 export interface DictationDictionary {
   boostWords: string[];
   replacements: { from: string; to: string }[];
+  /** Frequency scores for boost words (higher = preferred). */
+  wordScores?: Record<string, number>;
 }
 
 export interface DictationStats {
@@ -37,6 +39,7 @@ export interface DictationStats {
 export const EMPTY_DICTIONARY: DictationDictionary = {
   boostWords: [],
   replacements: [],
+  wordScores: {},
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -102,6 +105,8 @@ export function clearHistory(): void {
 
 export function readDictionary(): DictationDictionary {
   const d = readJson<Partial<DictationDictionary>>(DICT_KEY, {});
+  const scores =
+    d.wordScores && typeof d.wordScores === "object" ? d.wordScores : {};
   return {
     boostWords: Array.isArray(d.boostWords)
       ? d.boostWords.map(String).filter(Boolean).slice(0, 200)
@@ -115,6 +120,11 @@ export function readDictionary(): DictationDictionary {
           }))
           .slice(0, 200)
       : [],
+    wordScores: Object.fromEntries(
+      Object.entries(scores)
+        .filter(([k, v]) => k && typeof v === "number")
+        .slice(0, 400),
+    ),
   };
 }
 
@@ -131,8 +141,66 @@ export function writeDictionary(dict: DictationDictionary): DictationDictionary 
         to: String(r.to).slice(0, 200),
       }))
       .slice(0, 200),
+    wordScores: Object.fromEntries(
+      Object.entries(dict.wordScores || {})
+        .filter(([k, v]) => k && typeof v === "number")
+        .slice(0, 400),
+    ),
   };
   writeJson(DICT_KEY, next);
+  return next;
+}
+
+/** Boost words sorted by frequency score (desc), then alphabetically. */
+export function rankedBoostWords(dict: DictationDictionary = readDictionary()): string[] {
+  const scores = dict.wordScores || {};
+  return [...dict.boostWords].sort((a, b) => {
+    const ds = (scores[b] || 0) - (scores[a] || 0);
+    if (ds !== 0) return ds;
+    return a.localeCompare(b);
+  });
+}
+
+/** Increment score for a word and ensure it is in boostWords. */
+export function bumpWordScore(
+  word: string,
+  by = 1,
+  dict: DictationDictionary = readDictionary(),
+): DictationDictionary {
+  const w = word.trim();
+  if (!w) return dict;
+  const scores = { ...(dict.wordScores || {}) };
+  scores[w] = Math.min(999, (scores[w] || 0) + by);
+  const boostWords = dict.boostWords.includes(w)
+    ? dict.boostWords
+    : [...dict.boostWords, w].slice(0, 200);
+  return writeDictionary({ ...dict, boostWords, wordScores: scores });
+}
+
+/**
+ * Record a user correction (Sonoro → Sonora): replacement + score bump.
+ */
+export function learnReplacement(
+  from: string,
+  to: string,
+  dict: DictationDictionary = readDictionary(),
+): DictationDictionary {
+  const f = from.trim();
+  const t = to.trim();
+  if (!f || !t || f.toLowerCase() === t.toLowerCase()) return dict;
+
+  const replacements = [...dict.replacements];
+  const idx = replacements.findIndex(
+    (r) => r.from.toLowerCase() === f.toLowerCase(),
+  );
+  if (idx >= 0) replacements[idx] = { from: f, to: t };
+  else replacements.unshift({ from: f, to: t });
+
+  let next = writeDictionary({
+    ...dict,
+    replacements: replacements.slice(0, 200),
+  });
+  next = bumpWordScore(t, 1, next);
   return next;
 }
 

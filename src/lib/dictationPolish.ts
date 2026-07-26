@@ -110,7 +110,17 @@ export function polishTranscript(raw: string, opts: PolishOpts = {}): string {
 }
 
 export function boostPrompt(words: string[]): string {
-  const list = words.map((w) => w.trim()).filter(Boolean).slice(0, 80);
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const w of words) {
+    const t = w.trim();
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(t);
+    if (list.length >= 80) break;
+  }
   if (!list.length) return "";
   const joined = list.join(", ");
   return joined.length > 800 ? joined.slice(0, 800) : joined;

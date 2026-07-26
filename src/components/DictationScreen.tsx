@@ -17,12 +17,14 @@ import { StudioFade } from "@/components/ui/studio-fade";
 import { dictation } from "@/lib/dictation";
 import { type DictationPrefs } from "@/lib/dictationPrefs";
 import {
+  bumpWordScore,
   clearHistory,
   computeStats,
   deleteHistoryEntry,
   DICTATION_STORE_EVENT,
   historyToCsv,
   historyToTxt,
+  learnReplacement,
   readDictionary,
   readHistory,
   writeDictionary,
@@ -30,6 +32,7 @@ import {
   type DictationHistoryEntry,
   type DictationStats,
 } from "@/lib/dictationStore";
+import { probeOllama } from "@/lib/dictationCleanup";
 import { cn } from "@/lib/utils";
 
 type Tab = "home" | "history" | "dictionary" | "settings";
@@ -258,11 +261,13 @@ export function DictationScreen({
             <div>
               <p className="text-[13px] text-[var(--color-muted)]">{greeting()}</p>
               <p className="mt-1 text-[15px] text-[var(--color-fg)]">
-                Hold or tap{" "}
+                {prefs.mode === "ptt" ? "Hold" : "Press"}{" "}
                 <kbd className="rounded-md border border-[var(--color-border)] bg-[var(--color-inset)] px-1.5 py-0.5 font-mono text-[12px]">
                   {prefs.hotkey.replace("CommandOrControl", "Ctrl")}
                 </kbd>{" "}
-                to dictate into any text field.
+                {prefs.mode === "ptt"
+                  ? "to record — text is typed when you release."
+                  : "to start, press again to stop and type."}
               </p>
             </div>
 
@@ -450,10 +455,7 @@ export function DictationScreen({
                   onChange={(e) => setBoostInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && boostInput.trim()) {
-                      saveDict({
-                        ...dict,
-                        boostWords: [...dict.boostWords, boostInput.trim()],
-                      });
+                      saveDict(bumpWordScore(boostInput.trim(), 1, dict));
                       setBoostInput("");
                     }
                   }}
@@ -465,10 +467,7 @@ export function DictationScreen({
                   size="sm"
                   onClick={() => {
                     if (!boostInput.trim()) return;
-                    saveDict({
-                      ...dict,
-                      boostWords: [...dict.boostWords, boostInput.trim()],
-                    });
+                    saveDict(bumpWordScore(boostInput.trim(), 1, dict));
                     setBoostInput("");
                   }}
                 >
@@ -490,7 +489,13 @@ export function DictationScreen({
                     }
                     className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 text-[12px] text-[var(--color-fg)] hover:border-[var(--color-danger)]/40"
                   >
-                    {w} ×
+                    {w}
+                    {(dict.wordScores?.[w] || 0) > 0 ? (
+                      <span className="ml-1 text-[var(--color-faint)]">
+                        ·{dict.wordScores?.[w]}
+                      </span>
+                    ) : null}{" "}
+                    ×
                   </button>
                 ))}
                 {dict.boostWords.length === 0 ? (
@@ -526,13 +531,9 @@ export function DictationScreen({
                   size="sm"
                   onClick={() => {
                     if (!fromInput.trim()) return;
-                    saveDict({
-                      ...dict,
-                      replacements: [
-                        ...dict.replacements,
-                        { from: fromInput.trim(), to: toInput },
-                      ],
-                    });
+                    saveDict(
+                      learnReplacement(fromInput.trim(), toInput.trim(), dict),
+                    );
                     setFromInput("");
                     setToInput("");
                   }}
@@ -605,8 +606,14 @@ export function DictationScreen({
                 shape="soft"
                 onChange={(v) => patch({ mode: v as DictationPrefs["mode"] })}
                 options={[
-                  { value: "toggle", label: "Toggle (press to start/stop)" },
-                  { value: "ptt", label: "Push-to-talk (hold)" },
+                  {
+                    value: "ptt",
+                    label: "Hold to record (type on release)",
+                  },
+                  {
+                    value: "toggle",
+                    label: "Push to record (type on 2nd press)",
+                  },
                 ]}
               />
             </label>
@@ -660,7 +667,7 @@ export function DictationScreen({
               </span>
               <input
                 type="number"
-                min={0.35}
+                min={0.15}
                 max={3}
                 step={0.05}
                 value={prefs.silenceTimeoutSec}
@@ -668,7 +675,58 @@ export function DictationScreen({
                   patch({
                     silenceTimeoutSec: Math.min(
                       3,
-                      Math.max(0.35, Number(e.target.value) || 0.75),
+                      Math.max(0.15, Number(e.target.value) || 0.25),
+                    ),
+                  })
+                }
+                className="w-full rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-2.5 text-[13px] text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]/50"
+              />
+              <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                Endpointing hangover. Premium default is 0.25s (Silero-style).
+              </p>
+            </label>
+
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                Decode interval (ms)
+              </span>
+              <input
+                type="number"
+                min={250}
+                max={3000}
+                step={50}
+                value={prefs.chunkMs}
+                onChange={(e) =>
+                  patch({
+                    chunkMs: Math.min(
+                      3000,
+                      Math.max(250, Number(e.target.value) || 750),
+                    ),
+                  })
+                }
+                className="w-full rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-2.5 text-[13px] text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]/50"
+              />
+              <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                How often to re-decode while speaking. Streaming uses ~55% of
+                this (floor 250ms).
+              </p>
+            </label>
+
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                Ring buffer (seconds)
+              </span>
+              <input
+                type="number"
+                min={2}
+                max={12}
+                step={1}
+                value={prefs.ringBufferSec}
+                onChange={(e) =>
+                  patch({
+                    ringBufferSec: Math.min(
+                      12,
+                      Math.max(2, Number(e.target.value) || 5),
                     ),
                   })
                 }
@@ -683,8 +741,15 @@ export function DictationScreen({
                 ["spokenCommands", "Spoken commands (new line / paragraph)"],
                 ["autoPunctuation", "Spoken punctuation (period, comma…)"],
                 ["autoCapitalize", "Auto-capitalize"],
-                ["vadEnabled", "Speech VAD (skip silent GPU work)"],
+                ["vadEnabled", "Client energy VAD (skip silent GPU work)"],
+                ["sileroVad", "Silero VAD on server (trim / gate clips)"],
+                ["deepFilterDenoise", "DeepFilterNet denoise (optional install)"],
                 ["streamingPartials", "Streaming ASR partials"],
+                ["browserAudioProcessing", "Browser AGC / noise suppression"],
+                ["contextInjection", "Context from active window title"],
+                ["llmCleanup", "LLM cleanup via Ollama (final pass)"],
+                ["cleanupOnLowConfidence", "LLM cleanup when confidence is low"],
+                ["autoLearn", "Auto-learn dictionary from field edits"],
                 ["floatingMic", "Floating mic button"],
                 ["startWithWindows", "Start with Windows"],
                 ["closeToTray", "Close to tray"],
@@ -702,6 +767,80 @@ export function DictationScreen({
                 />
               </label>
             ))}
+
+            {prefs.cleanupOnLowConfidence || prefs.llmCleanup ? (
+              <label className="block">
+                <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                  Confidence threshold
+                </span>
+                <input
+                  type="number"
+                  min={0.4}
+                  max={0.95}
+                  step={0.01}
+                  value={prefs.confidenceThreshold}
+                  onChange={(e) =>
+                    patch({
+                      confidenceThreshold: Math.min(
+                        0.95,
+                        Math.max(0.4, Number(e.target.value) || 0.72),
+                      ),
+                    })
+                  }
+                  className="w-full rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-2.5 text-[13px] text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]/50"
+                />
+                <p className="mt-1 text-[11px] text-[var(--color-faint)]">
+                  Mean token confidence below this triggers LLM cleanup (default
+                  0.72).
+                </p>
+              </label>
+            ) : null}
+
+            {prefs.llmCleanup ? (
+              <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] p-3.5">
+                <p className="mb-3 text-[12px] text-[var(--color-muted)]">
+                  Final-pass polish via local Ollama (OpenWhispr-style cleanup).
+                  Partials stay fast; only sealed utterances are refined.
+                </p>
+                <label className="mb-3 block">
+                  <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                    Ollama URL
+                  </span>
+                  <input
+                    value={prefs.ollamaUrl}
+                    onChange={(e) => patch({ ollamaUrl: e.target.value })}
+                    className="w-full rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[13px] outline-none"
+                  />
+                </label>
+                <label className="mb-3 block">
+                  <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                    Model
+                  </span>
+                  <input
+                    value={prefs.ollamaModel}
+                    onChange={(e) => patch({ ollamaModel: e.target.value })}
+                    placeholder="qwen2.5:3b"
+                    className="w-full rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[13px] outline-none"
+                  />
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    void probeOllama(
+                      dictation.getBackendUrl(),
+                      prefs.ollamaUrl,
+                      prefs.ollamaModel,
+                    ).then((r) => {
+                      window.alert(r.message);
+                    });
+                  }}
+                >
+                  Test Ollama
+                </Button>
+              </div>
+            ) : null}
 
             <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] p-3.5">
               <div className="mb-2 flex items-center justify-between gap-2">

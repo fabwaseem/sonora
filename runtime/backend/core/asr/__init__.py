@@ -23,6 +23,7 @@ class AsrSegment:
     end: float
     text: str
     speaker: str | None = None
+    confidence: float | None = None
 
 
 @dataclass
@@ -32,7 +33,7 @@ class AsrRequest:
     `audio_path` always points at 16 kHz mono audio — AsrService does the
     decode/resample so engines never deal with arbitrary containers.
 
-    `dictate` enables a short-clip path: energy gate, anti-hallucination
+    `dictate` enables a short-clip path: Silero/energy gate, anti-hallucination
     scrubbing, and generation kwargs tuned for live voice typing.
 
     `diarize` asks the service to label speakers after transcription (requires
@@ -48,6 +49,9 @@ class AsrRequest:
     diarize: bool = False
     min_speakers: int | None = None
     max_speakers: int | None = None
+    # Frontend / service audio-frontend flags (engines may ignore).
+    denoise: bool = False
+    silero_vad: bool = True
 
 
 @dataclass
@@ -57,6 +61,10 @@ class AsrResult:
     duration_sec: float
     inference_ms: int
     segments: list[AsrSegment] = field(default_factory=list)
+    #: Mean token confidence in [0, 1] when available.
+    confidence: float | None = None
+    #: True when mean confidence is below the dictate threshold (~0.72).
+    low_confidence: bool = False
 
 
 class AsrEngine(abc.ABC):

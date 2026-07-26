@@ -155,6 +155,27 @@ MODEL_CATALOG: dict[str, dict] = {
         "size": "~360 MB",
         "label": "Speaker embeddings (diarization)",
     },
+    # Parakeet / Nemotron — URL tarball packs (handled by ModelDownloader URL runner).
+    "parakeet-tdt": {
+        "repo_id": "local/parakeet-tdt",
+        "size": "~650 MB",
+        "label": "Parakeet TDT 0.6B (ASR)",
+        "download_url": (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"
+        ),
+        "download_kind": "parakeet",
+    },
+    "nemotron-streaming": {
+        "repo_id": "local/nemotron-streaming",
+        "size": "~600 MB",
+        "label": "Nemotron Streaming EN (ASR)",
+        "download_url": (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+            "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25.tar.bz2"
+        ),
+        "download_kind": "parakeet",
+    },
 }
 
 

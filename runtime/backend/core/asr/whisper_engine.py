@@ -36,10 +36,14 @@ _CHUNK_LENGTH_S = 30      # Whisper's training window
 _STRIDE_LENGTH_S = 5      # overlap so words on a boundary aren't lost
 
 # Dictation: skip Whisper on near-silence (classic source of "thank you").
-_DICTATE_RMS_MIN = 0.012
-_DICTATE_SPEECH_FRAME = 0.018
-_DICTATE_MIN_SPEECH_RATIO = 0.08
-_DICTATE_MIN_SPEECH_SEC = 0.22
+# Thresholds aligned with OpenWhispr local speech-gate (RMS ~0.002–0.006)
+# but slightly higher to reject Whisper's empty-clip hallucinations.
+_DICTATE_RMS_MIN = 0.010
+_DICTATE_SPEECH_FRAME = 0.016
+_DICTATE_MIN_SPEECH_RATIO = 0.07
+_DICTATE_MIN_SPEECH_SEC = 0.18
+#: Mean token confidence below this is flagged for LLM cleanup priority.
+_DICTATE_CONFIDENCE_FLOOR = 0.72
 
 # Bias decoder toward Nastaliq when no user dictionary prompt is set.
 _URDU_DEFAULT_PROMPT = "یہ ایک صاف اردو تقریر ہے۔"
@@ -261,9 +265,21 @@ class WhisperEngine(AsrEngine):
             use_prompt = _URDU_DEFAULT_PROMPT
         if use_prompt and self._processor is not None:
             try:
-                generate_kwargs["prompt_ids"] = self._processor.get_prompt_ids(
-                    use_prompt[:800]
-                )
+                import torch
+
+                ids = self._processor.get_prompt_ids(use_prompt[:800])
+                # transformers generate() requires a Tensor on the model device.
+                # numpy → TypeError; CPU tensor + CUDA model → RuntimeError
+                # "Expected all tensors to be on the same device".
+                if not isinstance(ids, torch.Tensor):
+                    ids = torch.as_tensor(ids, dtype=torch.long)
+                else:
+                    ids = ids.to(dtype=torch.long)
+                try:
+                    ids = ids.to(device=self._device())
+                except Exception:  # noqa: BLE001
+                    pass
+                generate_kwargs["prompt_ids"] = ids
             except Exception:  # noqa: BLE001
                 log.debug("whisper prompt_ids unavailable", exc_info=True)
         return generate_kwargs
@@ -300,6 +316,75 @@ class WhisperEngine(AsrEngine):
         ratio = float(np.mean(energies >= _DICTATE_SPEECH_FRAME))
         return rms, ratio
 
+    def _dictate_speech_ok(self, wav, *, use_silero: bool) -> tuple[bool, float]:
+        """Gate empty clips. Prefers Silero; falls back to energy stats."""
+        duration = len(wav) / float(_SAMPLE_RATE)
+        if use_silero:
+            try:
+                from .silero_vad import speech_stats
+
+                rms, speech_ratio, speech_sec = speech_stats(wav)
+                ok = not (
+                    rms < _DICTATE_RMS_MIN
+                    or speech_ratio < _DICTATE_MIN_SPEECH_RATIO
+                    or speech_sec < _DICTATE_MIN_SPEECH_SEC
+                )
+                return ok, speech_ratio
+            except Exception:  # noqa: BLE001
+                pass
+        rms, speech_ratio = self._speech_stats(wav)
+        speech_sec = duration * speech_ratio
+        ok = not (
+            rms < _DICTATE_RMS_MIN
+            or speech_ratio < _DICTATE_MIN_SPEECH_RATIO
+            or speech_sec < _DICTATE_MIN_SPEECH_SEC
+        )
+        return ok, speech_ratio
+
+    def _safe_pipe(self, wav, *, generate_kwargs: dict, timestamps: bool = False):
+        """Run the HF pipeline; strip prompt_ids and retry on tensor/device errors."""
+        try:
+            return self._pipe(
+                wav.copy(),
+                return_timestamps=timestamps,
+                generate_kwargs=generate_kwargs,
+            )
+        except (TypeError, RuntimeError) as exc:
+            msg = str(exc).lower()
+            if not any(
+                k in msg for k in ("tensor", "prompt", "device", "cuda", "cpu")
+            ):
+                raise
+            log.warning(
+                "whisper pipe failed (%s: %s); retrying without prompt_ids",
+                type(exc).__name__,
+                exc,
+            )
+            bare = {
+                k: v
+                for k, v in generate_kwargs.items()
+                if k != "prompt_ids"
+            }
+            try:
+                return self._pipe(
+                    wav.copy(),
+                    return_timestamps=timestamps,
+                    generate_kwargs=bare,
+                )
+            except (TypeError, RuntimeError) as exc2:
+                log.warning(
+                    "whisper pipe retry failed (%s); bare generate_kwargs",
+                    exc2,
+                )
+                return self._pipe(
+                    wav.copy(),
+                    return_timestamps=False,
+                    generate_kwargs={
+                        "task": "transcribe",
+                        "language": generate_kwargs.get("language"),
+                    },
+                )
+
     def transcribe(self, req: AsrRequest) -> AsrResult:
         if not self.is_loaded():
             self.load()
@@ -307,60 +392,64 @@ class WhisperEngine(AsrEngine):
 
         wav, _ = librosa.load(req.audio_path, sr=_SAMPLE_RATE, mono=True)
         duration = len(wav) / float(_SAMPLE_RATE)
-        rms, speech_ratio = self._speech_stats(wav)
-        speech_sec = duration * speech_ratio
+        speech_ratio = 1.0
 
         # Live dictation: never run Whisper on empty/quiet clips — that is what
         # produces repeated "Thank you." / "Thanks for watching." hallucinations.
-        if req.dictate and (
-            rms < _DICTATE_RMS_MIN
-            or speech_ratio < _DICTATE_MIN_SPEECH_RATIO
-            or speech_sec < _DICTATE_MIN_SPEECH_SEC
-        ):
-            return AsrResult(
-                text="",
-                language=(req.language or "").strip().lower() or "",
-                duration_sec=duration,
-                inference_ms=0,
-                segments=[],
+        if req.dictate:
+            ok, speech_ratio = self._dictate_speech_ok(
+                wav, use_silero=bool(req.silero_vad)
             )
+            if not ok:
+                return AsrResult(
+                    text="",
+                    language=(req.language or "").strip().lower() or "",
+                    duration_sec=duration,
+                    inference_ms=0,
+                    segments=[],
+                    confidence=None,
+                    low_confidence=False,
+                )
 
         language = self._resolve_language(req.language, wav)
         for_urdu = language == "ur" or self._specialized_language == "ur"
+        # Live dictate: never pass prompt_ids — they repeatedly break CUDA
+        # (TypeError / device mismatch). Vocab boost stays in LLM cleanup.
         generate_kwargs = self._build_generate_kwargs(
             language,
-            prompt=req.prompt,
-            for_urdu=for_urdu,
+            prompt=None if req.dictate else req.prompt,
+            for_urdu=for_urdu and not req.dictate,
         )
 
         t0 = time.perf_counter()
+        # Dictate uses the proven pipeline path (stable). Confidence is optional.
+        if req.dictate and not (req.timestamps or req.diarize):
+            out = self._safe_pipe(wav, generate_kwargs=generate_kwargs, timestamps=False)
+            inference_ms = int((time.perf_counter() - t0) * 1000)
+            text = scrub_hallucinations(
+                (out.get("text") or "").strip(), speech_ratio=speech_ratio
+            )
+            # Heuristic confidence from speech ratio when token scores unavailable.
+            confidence = max(0.0, min(1.0, 0.55 + 0.45 * float(speech_ratio)))
+            low_confidence = confidence < _DICTATE_CONFIDENCE_FLOOR
+            return AsrResult(
+                text=text,
+                language=language,
+                duration_sec=duration,
+                inference_ms=inference_ms,
+                segments=[],
+                confidence=confidence,
+                low_confidence=low_confidence,
+            )
+
         # Segment timestamps (not word): Turbo's word-level stamps are often
         # collapsed / unusable on long audio. Diarization builds its own
         # speaker timeline and aligns the transcript text onto it.
         ts_mode = bool(req.timestamps or req.diarize)
-        try:
-            out = self._pipe(
-                wav.copy(),  # the pipeline mutates its input buffer in-place
-                return_timestamps=ts_mode,
-                generate_kwargs=generate_kwargs,
-            )
-        except TypeError as exc:
-            # Rare transformers/pipeline mismatch — retry once with bare kwargs.
-            log.warning("whisper pipe failed (%s); retrying plain generate", exc)
-            out = self._pipe(
-                wav.copy(),
-                return_timestamps=False,
-                generate_kwargs={
-                    "task": "transcribe",
-                    "language": language or None,
-                },
-            )
+        out = self._safe_pipe(wav, generate_kwargs=generate_kwargs, timestamps=ts_mode)
         inference_ms = int((time.perf_counter() - t0) * 1000)
 
         text = (out.get("text") or "").strip()
-        if req.dictate:
-            text = scrub_hallucinations(text, speech_ratio=speech_ratio)
-
         segments = (
             _chunks_to_segments(out.get("chunks")) if ts_mode else []
         )
@@ -370,6 +459,8 @@ class WhisperEngine(AsrEngine):
             duration_sec=duration,
             inference_ms=inference_ms,
             segments=segments,
+            confidence=None,
+            low_confidence=False,
         )
 
     def transcribe_stream(self, req: AsrRequest):
@@ -383,22 +474,20 @@ class WhisperEngine(AsrEngine):
 
         wav, _ = librosa.load(req.audio_path, sr=_SAMPLE_RATE, mono=True)
         duration = len(wav) / float(_SAMPLE_RATE)
-        rms, speech_ratio = self._speech_stats(wav)
-        speech_sec = duration * speech_ratio
-
-        if req.dictate and (
-            rms < _DICTATE_RMS_MIN
-            or speech_ratio < _DICTATE_MIN_SPEECH_RATIO
-            or speech_sec < _DICTATE_MIN_SPEECH_SEC
-        ):
-            yield AsrResult(
-                text="",
-                language=(req.language or "").strip().lower() or "",
-                duration_sec=duration,
-                inference_ms=0,
-                segments=[],
+        speech_ratio = 1.0
+        if req.dictate:
+            ok, speech_ratio = self._dictate_speech_ok(
+                wav, use_silero=bool(req.silero_vad)
             )
-            return
+            if not ok:
+                yield AsrResult(
+                    text="",
+                    language=(req.language or "").strip().lower() or "",
+                    duration_sec=duration,
+                    inference_ms=0,
+                    segments=[],
+                )
+                return
 
         language = self._resolve_language(req.language, wav)
 
@@ -421,10 +510,10 @@ class WhisperEngine(AsrEngine):
                 prompt=req.prompt,
                 for_urdu=for_urdu,
             )
-            out = self._pipe(
+            out = self._safe_pipe(
                 prefix,
-                return_timestamps=False,
                 generate_kwargs=generate_kwargs,
+                timestamps=False,
             )
             text = (out.get("text") or "").strip()
             if req.dictate:
@@ -494,6 +583,11 @@ class WhisperEngine(AsrEngine):
             try:
                 prompt_ids = self._processor.get_prompt_ids(prompt[:800])
                 if prompt_ids is not None:
+                    if not isinstance(prompt_ids, torch.Tensor):
+                        prompt_ids = torch.as_tensor(prompt_ids, dtype=torch.long)
+                    else:
+                        prompt_ids = prompt_ids.to(dtype=torch.long)
+                    prompt_ids = prompt_ids.to(device=device)
                     gen_kwargs["prompt_ids"] = prompt_ids
             except Exception:  # noqa: BLE001
                 pass
@@ -505,7 +599,24 @@ class WhisperEngine(AsrEngine):
         )
         gen_kwargs["streamer"] = streamer
 
-        thread = Thread(target=self._model.generate, kwargs=gen_kwargs, daemon=True)
+        def _run_generate(kwargs: dict[str, Any]) -> None:
+            try:
+                self._model.generate(**kwargs)
+            except (TypeError, RuntimeError) as exc:
+                msg = str(exc).lower()
+                if not any(
+                    k in msg for k in ("tensor", "prompt", "device", "cuda", "cpu")
+                ):
+                    raise
+                log.warning(
+                    "whisper stream failed (%s: %s); retrying without prompt_ids",
+                    type(exc).__name__,
+                    exc,
+                )
+                bare = {k: v for k, v in kwargs.items() if k != "prompt_ids"}
+                self._model.generate(**bare)
+
+        thread = Thread(target=_run_generate, kwargs={"kwargs": gen_kwargs}, daemon=True)
         t0 = time.perf_counter()
         thread.start()
         acc = ""

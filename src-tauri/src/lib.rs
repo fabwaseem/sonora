@@ -31,6 +31,8 @@ pub fn run() {
             backend::download_model,
             dictation::dictation_focus_info,
             dictation::dictation_foreground_app,
+            dictation::dictation_read_focused_text,
+            dictation::dictation_asr_dictate,
             dictation::dictation_inject_text,
             dictation::dictation_foreground_monitor,
             dictation::dictation_show_overlay,

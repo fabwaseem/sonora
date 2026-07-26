@@ -7,19 +7,34 @@ import {
 } from "@tauri-apps/plugin-global-shortcut";
 import { apiFetch } from "@/lib/apiAccess";
 import {
+  cleanupTranscript,
+  extractContextWords,
+} from "@/lib/dictationCleanup";
+import { extractCorrections } from "@/lib/dictationCorrections";
+import { matchesDictionaryPrompt } from "@/lib/dictationEchoFilter";
+import {
   isHallucinationDelta,
   languageForApp,
   readDictationPrefs,
   scrubDictationText,
-  transcriptDelta,
   writeDictationPrefs,
   type DictationPrefs,
 } from "@/lib/dictationPrefs";
 import { boostPrompt, polishTranscript } from "@/lib/dictationPolish";
+import { EnergyVad, PcmRingBuffer } from "@/lib/dictationRingBuffer";
+import {
+  createSpeechGateState,
+  frameMetrics,
+  recordSpeechWindow,
+  speechGateDecision,
+  type SpeechGateState,
+} from "@/lib/dictationSpeechGate";
 import {
   addHistoryEntry,
   countWords,
+  learnReplacement,
   notifyStoreChanged,
+  rankedBoostWords,
   readDictionary,
   type DictationDictionary,
 } from "@/lib/dictationStore";
@@ -53,8 +68,8 @@ function floatTo16BitPCM(float32: Float32Array): ArrayBuffer {
   return buf;
 }
 
-function encodeWav(samples: Float32Array, sampleRate: number): Blob {
-  const pcm = floatTo16BitPCM(samples);
+function encodeWavBytes(samples: Float32Array, sampleRate: number): Uint8Array {
+  const pcm = new Uint8Array(floatTo16BitPCM(samples));
   const header = new ArrayBuffer(44);
   const v = new DataView(header);
   const writeStr = (o: number, s: string) => {
@@ -73,7 +88,10 @@ function encodeWav(samples: Float32Array, sampleRate: number): Blob {
   v.setUint16(34, 16, true);
   writeStr(36, "data");
   v.setUint32(40, pcm.byteLength, true);
-  return new Blob([header, pcm], { type: "audio/wav" });
+  const out = new Uint8Array(44 + pcm.byteLength);
+  out.set(new Uint8Array(header), 0);
+  out.set(pcm, 44);
+  return out;
 }
 
 function downsample(
@@ -107,7 +125,9 @@ class DictationController {
   private stream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private processor: ScriptProcessorNode | null = null;
-  private chunks: Float32Array[] = [];
+  private ring: PcmRingBuffer | null = null;
+  private vad: EnergyVad | null = null;
+  private speechGate: SpeechGateState = createSpeechGateState();
   private sampleRate = 48000;
   private committed = "";
   private lastFull = "";
@@ -115,7 +135,6 @@ class DictationController {
   private maxTimer: number | null = null;
   private transcribing = false;
   private pttHeld = false;
-  private silenceSamples = 0;
   private spokeInUtterance = false;
   /** Language locked for this utterance (from prefs or first ASR detect). */
   private lockedLanguage: string | null = null;
@@ -130,10 +149,42 @@ class DictationController {
   private dictionary: DictationDictionary = readDictionary();
   private flashTimer: number | null = null;
   private sessionApp = "";
+  private sessionTitle = "";
+  private sessionContextWords: string[] = [];
   private sessionProcMs = 0;
+  /** Accumulated committed text across sealed utterances in one session. */
+  private sessionPrefix = "";
+  private learnTimer: number | null = null;
+  private lastLowConfidence = false;
+  /** Full-session PCM; we only ASR + inject when the hotkey ends the take. */
+  private sessionChunks: Float32Array[] = [];
+  /** While true, overlay stays frozen on Listening… (no partials/errors/levels). */
+  private overlayFrozen = false;
 
   setBackendUrl(url: string) {
     this.backendUrl = url.replace(/\/$/, "");
+  }
+
+  getBackendUrl() {
+    return this.backendUrl;
+  }
+
+  /**
+   * Resolve ASR HTTP URLs. In Vite/Tauri dev (port 1420) use the same-origin
+   * `/api` proxy — WebView2 often flakes on cross-origin `127.0.0.1:8880`
+   * fetches even when curl works ("Failed to fetch" → overlay error).
+   */
+  private asrUrl(path: string): string {
+    const suffix = path.startsWith("/") ? path : `/${path}`;
+    const apiPath = suffix.startsWith("/api/") ? suffix : `/api${suffix}`;
+    try {
+      if (typeof window !== "undefined" && window.location.port === "1420") {
+        return apiPath;
+      }
+    } catch {
+      /* ignore */
+    }
+    return `${this.backendUrl}${apiPath}`;
   }
 
   getPrefs() {
@@ -152,9 +203,14 @@ class DictationController {
     };
   }
 
-  private setStatus(patch: Partial<DictationStatus>) {
+  private setStatus(
+    patch: Partial<DictationStatus>,
+    opts?: { forceOverlay?: boolean },
+  ) {
     this.status = { ...this.status, ...patch };
     for (const fn of this.listeners) fn(this.status);
+    // Keep the floating bar static while the mic is open.
+    if (this.overlayFrozen && !opts?.forceOverlay) return;
     void emit("dictation://status", this.status);
   }
 
@@ -211,8 +267,6 @@ class DictationController {
     try {
       const on = await invoke<boolean>("dictation_get_autostart");
       if (on !== this.prefs.startWithWindows) {
-        // Prefer OS truth on first read if user never set the pref explicitly
-        // after install — keep prefs as source of truth and push to OS.
         await invoke("dictation_set_autostart", {
           enabled: this.prefs.startWithWindows,
         });
@@ -267,13 +321,13 @@ class DictationController {
   async warmupAsr() {
     try {
       if (this.prefs.model) {
-        await apiFetch(`${this.backendUrl}/api/asr/activate`, {
+        await apiFetch(this.asrUrl("/asr/activate"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: this.prefs.model }),
         });
       }
-      await apiFetch(`${this.backendUrl}/api/asr/warmup`, { method: "POST" });
+      await apiFetch(this.asrUrl("/asr/warmup"), { method: "POST" });
     } catch {
       /* backend may still be booting — first dictate will load */
     }
@@ -300,7 +354,6 @@ class DictationController {
 
   async syncHotkey() {
     if (this.hotkeyPaused) {
-      // Stay unregistered while the settings capture UI is active.
       if (this.hotkeyRegistered) {
         try {
           await unregister(this.hotkeyRegistered);
@@ -364,6 +417,12 @@ class DictationController {
     }
   }
 
+  private knownWords(): string[] {
+    const ranked = rankedBoostWords(this.dictionary);
+    const ctx = this.prefs.contextInjection ? this.sessionContextWords : [];
+    return [...ranked, ...ctx];
+  }
+
   async start() {
     if (this.status.phase === "listening" || this.status.phase === "busy") {
       return;
@@ -405,26 +464,37 @@ class DictationController {
     this.sessionStartedAt = Date.now();
     this.sessionInjected = "";
     this.sessionApp = "";
+    this.sessionTitle = "";
+    this.sessionContextWords = [];
     this.sessionProcMs = 0;
+    this.sessionPrefix = "";
     this.committed = "";
     this.lastFull = "";
-    this.chunks = [];
-    this.silenceSamples = 0;
     this.spokeInUtterance = false;
     this.speechFrames = 0;
     this.totalFrames = 0;
+    this.speechGate = createSpeechGateState();
 
     try {
       const fg = await invoke<{ exe: string; title: string }>(
         "dictation_foreground_app",
       );
-      this.sessionApp = (fg.exe || fg.title || "").slice(0, 80);
+      this.sessionApp = (fg.exe || "").slice(0, 80);
+      this.sessionTitle = (fg.title || "").slice(0, 160);
       this.lockedLanguage =
         languageForApp(fg.exe || "", this.prefs) || null;
+      if (this.prefs.contextInjection) {
+        this.sessionContextWords = extractContextWords(
+          this.sessionTitle,
+          this.sessionApp,
+        );
+      }
     } catch {
       this.lockedLanguage = this.prefs.language?.trim() || null;
     }
 
+    this.sessionChunks = [];
+    this.overlayFrozen = false;
     this.setStatus({
       phase: "listening",
       partial: "",
@@ -439,14 +509,18 @@ class DictationController {
       /* overlay optional */
     }
 
+    // Freeze after the initial Listening… paint — no partials/errors/levels.
+    this.overlayFrozen = true;
+
     if (myGen !== this.gen) return;
 
     try {
+      const proc = this.prefs.browserAudioProcessing;
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+          echoCancellation: proc,
+          noiseSuppression: proc,
+          autoGainControl: proc,
           channelCount: 1,
         },
       });
@@ -458,45 +532,40 @@ class DictationController {
       this.audioCtx = new AudioContext();
       this.sampleRate = this.audioCtx.sampleRate;
       const source = this.audioCtx.createMediaStreamSource(this.stream);
-      this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
-      // Dual-threshold VAD with hangover (WebRTC-style energy gate).
+
+      const ringSec = Math.min(12, Math.max(2, this.prefs.ringBufferSec || 5));
+      this.ring = new PcmRingBuffer(this.sampleRate, ringSec);
+
+      // Silero-inspired timings: speech_start ≈ 120ms, speech_end ≈ 250ms.
       const silenceSec =
         this.prefs.silenceTimeoutSec > 0
           ? this.prefs.silenceTimeoutSec
-          : 0.75;
-      const silenceNeed = Math.floor(this.sampleRate * silenceSec);
-      const speechOn = this.prefs.vadEnabled ? 0.024 : 0.018;
-      const speechOff = this.prefs.vadEnabled ? 0.014 : 0.012;
-      let inSpeech = false;
+          : 0.25;
+      this.vad = new EnergyVad(this.sampleRate, {
+        speechStartMs: 120,
+        speechEndMs: Math.round(silenceSec * 1000),
+        speechOn: this.prefs.vadEnabled ? 0.024 : 0.018,
+        speechOff: this.prefs.vadEnabled ? 0.014 : 0.012,
+      });
+
+      // ~20ms-ish frames via ScriptProcessor 1024 @ 48k ≈ 21ms
+      this.processor = this.audioCtx.createScriptProcessor(1024, 1, 1);
       this.processor.onaudioprocess = (ev) => {
         if (myGen !== this.gen) return;
         const input = ev.inputBuffer.getChannelData(0);
-        this.chunks.push(new Float32Array(input));
-        let sum = 0;
-        for (let i = 0; i < input.length; i++) sum += input[i]! * input[i]!;
-        const rms = Math.sqrt(sum / input.length);
-        this.setStatus({ level: Math.min(1, rms * 4) });
+        const copy = new Float32Array(input);
+        this.ring?.push(copy);
+        this.sessionChunks.push(copy);
+
+        const { rms, peak } = frameMetrics(copy);
+        // Track speech for the final commit only — do not touch the overlay.
+        recordSpeechWindow(this.speechGate, rms, peak);
 
         this.totalFrames += 1;
-        if (!inSpeech && rms >= speechOn) inSpeech = true;
-        if (inSpeech && rms < speechOff) {
-          /* stay in speech until hangover clears below */
-        }
-        if (rms >= (inSpeech ? speechOff : speechOn)) {
+        const { speechFrame } = this.vad!.push(copy.length, rms);
+        if (speechFrame) {
           this.speechFrames += 1;
           this.spokeInUtterance = true;
-          this.silenceSamples = 0;
-          inSpeech = true;
-        } else {
-          this.silenceSamples += input.length;
-          if (this.silenceSamples >= silenceNeed) inSpeech = false;
-          if (
-            this.spokeInUtterance &&
-            this.silenceSamples >= silenceNeed &&
-            !this.transcribing
-          ) {
-            void this.sealUtterance(myGen);
-          }
         }
       };
       source.connect(this.processor);
@@ -505,54 +574,40 @@ class DictationController {
       this.processor.connect(mute);
       mute.connect(this.audioCtx.destination);
 
-      const tickMs = this.prefs.streamingPartials
-        ? Math.max(900, Math.floor(this.prefs.chunkMs * 0.65))
-        : this.prefs.chunkMs;
-      this.chunkTimer = window.setInterval(() => {
-        void this.tickTranscribe(false, myGen);
-      }, tickMs);
-
+      // No mid-session ASR. Hold = inject on key-up; push = inject on 2nd press.
       this.maxTimer = window.setTimeout(() => {
         void this.stop(true);
       }, this.prefs.maxSeconds * 1000);
 
       if (this.prefs.model) {
-        void fetch(`${this.backendUrl}/api/asr/activate`, {
+        void apiFetch(this.asrUrl("/asr/activate"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: this.prefs.model }),
         }).catch(() => undefined);
       }
     } catch (err) {
-      this.setStatus({
-        phase: "error",
-        error:
-          err instanceof Error
-            ? err.message
-            : "Microphone permission denied.",
-      });
+      this.overlayFrozen = false;
+      this.setStatus(
+        {
+          phase: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "Microphone permission denied.",
+        },
+        { forceOverlay: true },
+      );
       await invoke("dictation_hide_overlay").catch(() => undefined);
     }
   }
 
-  private concatChunks(): Float32Array {
-    let len = 0;
-    for (const c of this.chunks) len += c.length;
-    const out = new Float32Array(len);
-    let o = 0;
-    for (const c of this.chunks) {
-      out.set(c, o);
-      o += c.length;
-    }
-    return out;
-  }
-
-  /** Trim leading/trailing near-silence so Whisper isn't fed empty edges. */
+  /** Trim leading/trailing near-silence; keep ~100ms pad (Silero speechPad). */
   private trimSilence(samples: Float32Array, thresh = 0.015): Float32Array {
     if (samples.length < 1600) return samples;
     let start = 0;
     let end = samples.length - 1;
-    const win = 480; // ~10ms @ 48k; still fine @ 16k after downsample
+    const win = Math.max(160, Math.floor(this.sampleRate * 0.02)); // ~20ms
     while (start + win < samples.length) {
       let s = 0;
       for (let i = 0; i < win; i++) s += samples[start + i]! * samples[start + i]!;
@@ -565,9 +620,9 @@ class DictationController {
       if (Math.sqrt(s / win) >= thresh) break;
       end -= win;
     }
-    // Keep a tiny preroll so word onsets aren't clipped.
-    start = Math.max(0, start - Math.floor(this.sampleRate * 0.12));
-    end = Math.min(samples.length - 1, end + Math.floor(this.sampleRate * 0.08));
+    const pad = Math.floor(this.sampleRate * 0.1);
+    start = Math.max(0, start - pad);
+    end = Math.min(samples.length - 1, end + pad);
     if (end <= start) return samples;
     return samples.subarray(start, end + 1);
   }
@@ -577,119 +632,48 @@ class DictationController {
     return this.speechFrames / this.totalFrames;
   }
 
-  /** Final pass for the current phrase, then clear buffer for the next one. */
-  private async sealUtterance(gen: number) {
-    if (gen !== this.gen) return;
-    if (!this.chunks.length || this.transcribing) return;
-    if (this.spokeInUtterance) {
-      await this.tickTranscribe(true, gen);
-    }
-    if (gen !== this.gen) return;
-    this.chunks = [];
-    this.lastFull = "";
-    this.silenceSamples = 0;
-    this.spokeInUtterance = false;
-    this.speechFrames = 0;
-    this.totalFrames = 0;
-    this.setStatus({ partial: "" });
-  }
-
-  private async tickTranscribe(finalPass: boolean, gen: number) {
-    if (gen !== this.gen) return;
-    if (this.transcribing) return;
-    if (!this.spokeInUtterance && !finalPass) return;
-    const raw = this.concatChunks();
-    const minSec = finalPass ? 0.28 : 0.55;
-    if (raw.length < this.sampleRate * minSec) return;
-
-    const ratio = this.speechRatio();
-    // VAD gate: skip Whisper on silent mid-ticks to save GPU.
-    if (this.prefs.vadEnabled) {
-      if (!finalPass && ratio < 0.14) return;
-      if (finalPass && ratio < 0.05) return;
-    } else {
-      if (!finalPass && ratio < 0.12) return;
-      if (finalPass && ratio < 0.05) return;
-    }
-
-    this.transcribing = true;
-    const t0 = performance.now();
-    if (!finalPass) this.setStatus({ phase: "busy" });
+  private async dictateViaRust(
+    wavBytes: Uint8Array,
+    lang: string,
+    prompt: string,
+  ): Promise<{
+    text?: string;
+    language?: string;
+    confidence?: number | null;
+    low_confidence?: boolean;
+  } | null> {
     try {
-      const trimmed = this.trimSilence(raw);
-      const mono16 = downsample(trimmed, this.sampleRate, 16000);
-      if (mono16.length < 16000 * 0.2) return;
-      if (gen !== this.gen) return;
-
-      const blob = encodeWav(mono16, 16000);
-      const lang = this.lockedLanguage || this.prefs.language || "";
-      const prompt = boostPrompt(this.dictionary.boostWords);
-      const buildFd = () => {
-        const fd = new FormData();
-        fd.append("file", blob, "dictate.wav");
-        if (lang) fd.append("language", lang);
-        if (prompt) fd.append("prompt", prompt);
-        return fd;
-      };
-
-      const useStream = this.prefs.streamingPartials;
-      const data = useStream
-        ? await this.dictateStream(buildFd, gen, ratio)
-        : await this.dictateOnce(buildFd());
-      if (gen !== this.gen) return;
-      if (!data) return;
-      if (data.language && !this.lockedLanguage) {
-        this.lockedLanguage = data.language;
-      }
-
-      let text = polishTranscript((data.text ?? "").trim(), {
-        removeFillers: this.prefs.removeFillers,
-        spokenCommands: this.prefs.spokenCommands,
-        autoPunctuation: this.prefs.autoPunctuation,
-        autoCapitalize: this.prefs.autoCapitalize,
-        dictionary: this.dictionary,
-        speechRatio: ratio,
+      const data = await invoke<{
+        text?: string;
+        language?: string;
+        confidence?: number | null;
+        low_confidence?: boolean;
+      }>("dictation_asr_dictate", {
+        backendUrl: this.backendUrl,
+        wavBytes: Array.from(wavBytes),
+        language: lang || null,
+        prompt: prompt || null,
+        sileroVad: this.prefs.sileroVad,
+        denoise: this.prefs.deepFilterDenoise,
       });
-      // Extra scrub for quiet soft hallucinations that polish may keep.
-      text = scrubDictationText(text, ratio);
-      if (!text) return;
-
-      this.setStatus({ partial: text });
-      const delta = transcriptDelta(this.lastFull, text);
-      if (delta.trim() && !isHallucinationDelta(delta, ratio)) {
-        this.muteHotkeyBriefly();
-        await invoke("dictation_inject_text", {
-          text: delta,
-          method: this.prefs.injectMethod,
-        });
-        this.committed += delta;
-        this.sessionInjected += delta;
-      }
-      if (text) this.lastFull = text;
-      this.sessionProcMs += Math.max(0, Math.round(performance.now() - t0));
+      return data ?? null;
     } catch (err) {
-      if (gen !== this.gen) return;
-      const rawMsg = err instanceof Error ? err.message : String(err);
-      const msg = /failed to fetch|networkerror|load failed/i.test(rawMsg)
-        ? "Can't reach speech backend — is Sonora still running?"
-        : rawMsg;
-      this.setStatus({ error: msg });
-    } finally {
-      this.transcribing = false;
-      if (
-        gen === this.gen &&
-        this.status.phase === "busy" &&
-        this.stream
-      ) {
-        this.setStatus({ phase: "listening" });
+      // Older builds without the command — caller falls back to fetch.
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not allowed|unknown command|command.*not found/i.test(msg)) {
+        return null;
       }
+      throw err instanceof Error ? err : new Error(msg);
     }
   }
 
-  private async dictateOnce(
-    fd: FormData,
-  ): Promise<{ text?: string; language?: string } | null> {
-    const res = await apiFetch(`${this.backendUrl}/api/asr/dictate`, {
+  private async dictateOnce(fd: FormData): Promise<{
+    text?: string;
+    language?: string;
+    confidence?: number | null;
+    low_confidence?: boolean;
+  } | null> {
+    const res = await apiFetch(this.asrUrl("/asr/dictate"), {
       method: "POST",
       body: fd,
     });
@@ -705,83 +689,17 @@ class DictationController {
       }
       throw new Error(msg);
     }
-    return (await res.json()) as { text?: string; language?: string };
-  }
-
-  /** SSE token/prefix partials — updates overlay live, returns final text. */
-  private async dictateStream(
-    buildFd: () => FormData,
-    gen: number,
-    ratio: number,
-  ): Promise<{ text?: string; language?: string } | null> {
-    const res = await apiFetch(`${this.backendUrl}/api/asr/dictate/stream`, {
-      method: "POST",
-      body: buildFd(),
-      headers: { Accept: "text/event-stream" },
-    });
-    if (!res.ok || !res.body) {
-      // Fall back to single-shot if stream route is unavailable.
-      return this.dictateOnce(buildFd());
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let latest: { text?: string; language?: string } | null = null;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (gen !== this.gen) {
-        try {
-          await reader.cancel();
-        } catch {
-          /* ignore */
-        }
-        return null;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split("\n\n");
-      buffer = parts.pop() ?? "";
-      for (const block of parts) {
-        const line = block
-          .split("\n")
-          .find((l) => l.startsWith("data:"));
-        if (!line) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === "[DONE]") continue;
-        try {
-          const evt = JSON.parse(payload) as {
-            text?: string;
-            language?: string;
-            error?: string;
-          };
-          if (evt.error) throw new Error(evt.error);
-          latest = { text: evt.text ?? "", language: evt.language };
-          const preview = scrubDictationText(
-            polishTranscript((evt.text ?? "").trim(), {
-              removeFillers: this.prefs.removeFillers,
-              spokenCommands: this.prefs.spokenCommands,
-              autoPunctuation: this.prefs.autoPunctuation,
-              autoCapitalize: this.prefs.autoCapitalize,
-              dictionary: this.dictionary,
-              speechRatio: ratio,
-            }),
-            ratio,
-          );
-          if (preview) this.setStatus({ partial: preview });
-        } catch (e) {
-          if (e instanceof SyntaxError) continue;
-          throw e;
-        }
-      }
-    }
-    return latest;
+    return (await res.json()) as {
+      text?: string;
+      language?: string;
+      confidence?: number | null;
+      low_confidence?: boolean;
+    };
   }
 
   async stop(injectFinal: boolean) {
     const myGen = this.gen;
-    this.gen += 1; // invalidate in-flight ticks
+    this.gen += 1; // invalidate in-flight audio callbacks
 
     if (this.chunkTimer != null) {
       window.clearInterval(this.chunkTimer);
@@ -800,10 +718,18 @@ class DictationController {
       this.audioCtx = null;
     }
 
-    // Allow one final pass under a temporary gen token.
-    if (injectFinal && this.chunks.length && this.spokeInUtterance) {
+    const sessionAudio = this.concatSessionPcm();
+    this.sessionChunks = [];
+    this.overlayFrozen = false;
+
+    // Hold-to-record: commit on key-up. Push-to-record: commit on 2nd press.
+    if (injectFinal && this.spokeInUtterance && sessionAudio.length > 0) {
+      this.setStatus(
+        { phase: "busy", partial: "", error: null, level: 0 },
+        { forceOverlay: true },
+      );
       this.gen = myGen;
-      await this.tickTranscribe(true, myGen);
+      await this.commitSessionAudio(sessionAudio, myGen);
       this.gen = myGen + 1;
     }
 
@@ -818,61 +744,284 @@ class DictationController {
         durationMs,
         words,
         wpm: durationMs > 0 ? Math.round(words / (durationMs / 60000)) : 0,
-        app: this.sessionApp,
+        app: this.sessionApp || this.sessionTitle,
         engine: this.prefs.model || "asr",
         procMs: this.sessionProcMs,
         status: "injected",
       });
       notifyStoreChanged();
-      this.setStatus({
-        phase: "success",
-        partial: "",
-        level: 0,
-        words,
-        error: null,
-      });
+      if (this.prefs.autoLearn) {
+        this.scheduleAutoLearn(text);
+      }
+      this.setStatus(
+        {
+          phase: "success",
+          partial: "",
+          level: 0,
+          words,
+          error: null,
+        },
+        { forceOverlay: true },
+      );
       this.muteHotkeyBriefly(400);
       this.flashTimer = window.setTimeout(() => {
         void invoke("dictation_hide_overlay").catch(() => undefined);
-        this.setStatus({ phase: "idle", words: 0, partial: "", level: 0 });
+        this.setStatus(
+          { phase: "idle", words: 0, partial: "", level: 0 },
+          { forceOverlay: true },
+        );
       }, 1100);
     } else if (hadError) {
       await invoke("dictation_hide_overlay").catch(() => undefined);
-      this.setStatus({
-        phase: "error",
-        partial: "",
-        level: 0,
-        error: this.status.error,
-      });
+      this.setStatus(
+        {
+          phase: "error",
+          partial: "",
+          level: 0,
+          error: this.status.error,
+        },
+        { forceOverlay: true },
+      );
       this.flashTimer = window.setTimeout(() => {
-        this.setStatus({ phase: "idle", error: null });
+        this.setStatus({ phase: "idle", error: null }, { forceOverlay: true });
       }, 2200);
     } else if (injectFinal) {
-      this.setStatus({
-        phase: "empty",
-        partial: "No speech detected",
-        level: 0,
-        error: null,
-      });
+      this.setStatus(
+        {
+          phase: "empty",
+          partial: "No speech detected",
+          level: 0,
+          error: null,
+        },
+        { forceOverlay: true },
+      );
       this.flashTimer = window.setTimeout(() => {
         void invoke("dictation_hide_overlay").catch(() => undefined);
-        this.setStatus({ phase: "idle", partial: "" });
+        this.setStatus({ phase: "idle", partial: "" }, { forceOverlay: true });
       }, 900);
     } else {
-      this.chunks = [];
+      this.ring?.clear();
       await invoke("dictation_hide_overlay").catch(() => undefined);
-      this.setStatus({
-        phase: "idle",
-        partial: "",
-        level: 0,
-        error: null,
-      });
+      this.setStatus(
+        {
+          phase: "idle",
+          partial: "",
+          level: 0,
+          error: null,
+        },
+        { forceOverlay: true },
+      );
     }
 
-    this.chunks = [];
+    this.ring?.clear();
+    this.ring = null;
+    this.vad = null;
     this.sessionInjected = "";
     this.committed = "";
+    this.sessionPrefix = "";
     this.sessionProcMs = 0;
+    this.sessionContextWords = [];
+    this.sessionChunks = [];
+    this.overlayFrozen = false;
+  }
+
+  private concatSessionPcm(): Float32Array {
+    const chunks = this.sessionChunks;
+    if (!chunks.length) return new Float32Array(0);
+    let total = 0;
+    for (const c of chunks) total += c.length;
+    const out = new Float32Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.length;
+    }
+    return out;
+  }
+
+  /** One-shot ASR + inject after the hotkey ends the take. */
+  private async commitSessionAudio(raw: Float32Array, gen: number) {
+    if (gen !== this.gen) return;
+    if (this.transcribing) return;
+    this.transcribing = true;
+    const t0 = performance.now();
+    try {
+      const trimmed = this.trimSilence(raw);
+      // Backend dictate caps ~30s — keep the newest window.
+      const maxSamples = this.sampleRate * 30;
+      const windowed =
+        trimmed.length > maxSamples
+          ? trimmed.subarray(trimmed.length - maxSamples)
+          : trimmed;
+      const mono16 = downsample(windowed, this.sampleRate, 16000);
+      if (mono16.length < 16000 * 0.18) return;
+      if (gen !== this.gen) return;
+
+      const ratio = this.speechRatio();
+      const gate = speechGateDecision(this.speechGate);
+      if (this.prefs.vadEnabled && (ratio < 0.05 || gate.skip)) return;
+
+      const wavBytes = encodeWavBytes(mono16, 16000);
+      const lang = this.lockedLanguage || this.prefs.language || "";
+      const prompt = boostPrompt(this.knownWords());
+
+      let data = await this.dictateViaRust(wavBytes, lang, prompt);
+      if (!data) {
+        const blob = new Blob([wavBytes], { type: "audio/wav" });
+        const fd = new FormData();
+        fd.append("file", blob, "dictate.wav");
+        if (lang) fd.append("language", lang);
+        if (prompt) fd.append("prompt", prompt);
+        fd.append("silero_vad", this.prefs.sileroVad ? "true" : "false");
+        fd.append(
+          "denoise",
+          this.prefs.deepFilterDenoise ? "true" : "false",
+        );
+        data = await this.dictateOnce(fd);
+      }
+      if (gen !== this.gen || !data) return;
+      if (data.language && !this.lockedLanguage) {
+        this.lockedLanguage = data.language;
+      }
+
+      const floor = this.prefs.confidenceThreshold || 0.72;
+      const conf =
+        typeof data.confidence === "number" ? data.confidence : null;
+      this.lastLowConfidence =
+        Boolean(data.low_confidence) ||
+        (conf != null && conf < floor);
+
+      let text = polishTranscript((data.text ?? "").trim(), {
+        removeFillers: this.prefs.removeFillers,
+        spokenCommands: this.prefs.spokenCommands,
+        autoPunctuation: this.prefs.autoPunctuation,
+        autoCapitalize: this.prefs.autoCapitalize,
+        dictionary: this.dictionary,
+        speechRatio: ratio,
+      });
+      text = scrubDictationText(text, ratio);
+      if (!text) return;
+      if (prompt && matchesDictionaryPrompt(text, prompt)) return;
+
+      const wantCleanup =
+        this.prefs.llmCleanup ||
+        (this.prefs.cleanupOnLowConfidence && this.lastLowConfidence);
+      if (wantCleanup) {
+        const cleaned = await cleanupTranscript(
+          {
+            transcript: text,
+            language: lang || undefined,
+            app: this.sessionApp || undefined,
+            title: this.sessionTitle || undefined,
+            knownWords: this.knownWords(),
+            tone: /code|cursor|vscode|devenv/i.test(
+              `${this.sessionApp} ${this.sessionTitle}`,
+            )
+              ? "coding"
+              : undefined,
+          },
+          {
+            enabled: true,
+            backendUrl:
+              typeof window !== "undefined" && window.location.port === "1420"
+                ? ""
+                : this.backendUrl,
+            ollamaUrl: this.prefs.ollamaUrl,
+            model: this.prefs.ollamaModel,
+          },
+        );
+        if (cleaned.text) {
+          text = polishTranscript(cleaned.text, {
+            removeFillers: false,
+            spokenCommands: this.prefs.spokenCommands,
+            autoPunctuation: false,
+            autoCapitalize: this.prefs.autoCapitalize,
+            dictionary: this.dictionary,
+            speechRatio: ratio,
+          });
+        }
+      }
+
+      if (!text.trim() || isHallucinationDelta(text, ratio)) return;
+
+      this.muteHotkeyBriefly();
+      await invoke("dictation_inject_text", {
+        text,
+        method: this.prefs.injectMethod,
+      });
+      this.committed = text;
+      this.sessionInjected = text;
+      this.lastFull = text;
+      this.sessionProcMs += Math.max(0, Math.round(performance.now() - t0));
+    } catch (err) {
+      if (gen !== this.gen) return;
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      console.error("[dictation]", rawMsg, err);
+      let msg = rawMsg;
+      if (/failed to fetch|networkerror|load failed|expected boundary/i.test(rawMsg)) {
+        msg = "Can't reach speech backend";
+      } else {
+        msg = rawMsg
+          .replace(/^(TypeError|RuntimeError):\s*/i, "")
+          .replace(/\s+/g, " ")
+          .trim();
+      }
+      this.setStatus({ error: msg }, { forceOverlay: true });
+    } finally {
+      this.transcribing = false;
+    }
+  }
+
+  /**
+   * OpenWhispr-style auto-learn: after inject, poll the focused field and
+   * learn from→to corrections into the personal dictionary.
+   */
+  private scheduleAutoLearn(original: string) {
+    if (this.learnTimer != null) {
+      window.clearTimeout(this.learnTimer);
+      this.learnTimer = null;
+    }
+    const injected = original.trim();
+    if (!injected) return;
+    // Settle paste, then watch briefly for user edits.
+    this.learnTimer = window.setTimeout(() => {
+      void this.watchFieldEdits(injected);
+    }, 500);
+  }
+
+  private async watchFieldEdits(original: string) {
+    const deadline = Date.now() + 12_000;
+    let last = "";
+    try {
+      last = await invoke<string>("dictation_read_focused_text");
+    } catch {
+      return;
+    }
+    while (Date.now() < deadline) {
+      await new Promise((r) => window.setTimeout(r, 1500));
+      let current = "";
+      try {
+        current = await invoke<string>("dictation_read_focused_text");
+      } catch {
+        return;
+      }
+      if (!current || current === last) continue;
+      last = current;
+      const dict = readDictionary();
+      const learned = extractCorrections(
+        original,
+        current,
+        dict.boostWords,
+      );
+      if (!learned.length) continue;
+      let next = dict;
+      for (const { from, to } of learned) {
+        next = learnReplacement(from, to, next);
+      }
+      this.dictionary = next;
+      notifyStoreChanged();
+      return;
+    }
   }
 }
 

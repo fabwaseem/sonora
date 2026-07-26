@@ -283,7 +283,12 @@ def test_catalog_has_expected_engines():
         "whisper-large-v3",
         "whisper-urdu-turbo",
         "whisper-urdu",
+        "speaker-embed",
+        "parakeet-tdt",
+        "nemotron-streaming",
     }
+    assert dm.MODEL_CATALOG["parakeet-tdt"]["download_kind"] == "parakeet"
+    assert dm.MODEL_CATALOG["nemotron-streaming"]["download_kind"] == "parakeet"
     assert dm.MODEL_CATALOG["kokoro"]["repo_id"] == "hexgrad/Kokoro-82M"
     assert dm.MODEL_CATALOG["omnivoice"]["repo_id"] == "k2-fsa/OmniVoice"
     assert dm.MODEL_CATALOG["xtts"]["repo_id"] == "suhaibrashid17/XTTS-v2-Urdu-FT"

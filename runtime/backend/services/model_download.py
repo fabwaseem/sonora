@@ -110,7 +110,8 @@ class ModelDownloader:
                 raise ValueError(
                     f"a download for {self._engine} is already in progress"
                 )
-            repo_id = MODEL_CATALOG[engine]["repo_id"]
+            spec = MODEL_CATALOG[engine]
+            repo_id = spec["repo_id"]
             self._engine = engine
             self._state = "downloading"
             self._downloaded = 0
@@ -122,11 +123,18 @@ class ModelDownloader:
             self._cancel.clear()
             self._samples.clear()
             self._samples.append((self._clock(), 0))
-            self._thread = threading.Thread(
-                target=self._run,
-                args=(repo_id, force_fresh),
-                daemon=True,
-            )
+            if spec.get("download_kind") == "parakeet":
+                self._thread = threading.Thread(
+                    target=self._run_parakeet,
+                    args=(engine,),
+                    daemon=True,
+                )
+            else:
+                self._thread = threading.Thread(
+                    target=self._run,
+                    args=(repo_id, force_fresh),
+                    daemon=True,
+                )
             self._thread.start()
             return self._snapshot_locked()
 
@@ -166,6 +174,30 @@ class ModelDownloader:
         return snap
 
     # -- internals
+    def _run_parakeet(self, engine: str) -> None:
+        """Download sherpa-onnx Parakeet/Nemotron tarball packs."""
+        try:
+            from backend.core.asr.parakeet_engine import download_model
+
+            def _log(msg: str) -> None:
+                self._log(msg)
+
+            download_model(engine, progress_cb=_log)
+        except Exception as exc:  # noqa: BLE001
+            with self._lock:
+                if self._cancel.is_set() or self._state == "cancelled":
+                    return
+                self._error = str(exc)
+                self._log_lines.append(f"[download error] {exc}")
+                self._state = "error"
+                self._returncode = -1
+            return
+        with self._lock:
+            if self._state == "cancelled" or self._cancel.is_set():
+                return
+            self._state = "done"
+            self._returncode = 0
+
     def _run(self, repo_id: str, force_fresh: bool = False) -> None:
         from backend.core.model_cache import wipe_repo_cache
 

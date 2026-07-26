@@ -174,6 +174,11 @@ def build_catalog(base_url: str) -> list[RouteGroup]:
                 },
                 {
                     "method": "POST",
+                    "path": "/api/asr/dictate/cleanup",
+                    "summary": "LLM polish sealed dictation (Ollama)",
+                },
+                {
+                    "method": "POST",
                     "path": "/api/asr/transcribe/cancel",
                     "summary": "Cancel transcription",
                 },

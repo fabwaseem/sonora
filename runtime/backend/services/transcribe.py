@@ -50,6 +50,8 @@ class TranscribeResult:
     cache_hit: bool = False
     segments: list[dict[str, Any]] = field(default_factory=list)
     diarized: bool = False
+    confidence: float | None = None
+    low_confidence: bool = False
 
 
 class AsrService:
@@ -254,6 +256,9 @@ class AsrService:
         path: str,
         language: str | None = None,
         prompt: str | None = None,
+        *,
+        denoise: bool = False,
+        silero_vad: bool = True,
     ) -> TranscribeResult:
         """Fast path for global dictation: short clips, no result cache, anti-hallucination."""
         self._begin_job()
@@ -269,6 +274,8 @@ class AsrService:
                     use_cache=False,
                     dictate=True,
                     prompt=prompt,
+                    denoise=denoise,
+                    silero_vad=silero_vad,
                 )
             finally:
                 self._max_duration_sec = prev
@@ -280,6 +287,9 @@ class AsrService:
         path: str,
         language: str | None = None,
         prompt: str | None = None,
+        *,
+        denoise: bool = False,
+        silero_vad: bool = True,
     ):
         """Yield progressive dictate results (SSE / live overlay)."""
         self._begin_job()
@@ -287,7 +297,13 @@ class AsrService:
             prev = self._max_duration_sec
             self._max_duration_sec = min(prev, 30.0)
             try:
-                yield from self._dictate_stream_body(path, language=language, prompt=prompt)
+                yield from self._dictate_stream_body(
+                    path,
+                    language=language,
+                    prompt=prompt,
+                    denoise=denoise,
+                    silero_vad=silero_vad,
+                )
             finally:
                 self._max_duration_sec = prev
         finally:
@@ -298,6 +314,9 @@ class AsrService:
         path: str,
         language: str | None = None,
         prompt: str | None = None,
+        *,
+        denoise: bool = False,
+        silero_vad: bool = True,
     ):
         p = Path(path)
         ext = p.suffix.lower()
@@ -315,7 +334,25 @@ class AsrService:
             )
         self._raise_if_cancelled()
         wav = load_mono_16k(p, cancel_check=self._raise_if_cancelled)
-        duration = len(wav) / float(_SAMPLE_RATE)
+        if denoise or silero_vad:
+            from .audio_frontend import prepare_dictate_wav
+
+            wav = prepare_dictate_wav(
+                wav, sample_rate=_SAMPLE_RATE, denoise=denoise, silero_trim=silero_vad
+            )
+        duration = len(wav) / float(_SAMPLE_RATE) if len(wav) else 0.0
+        if len(wav) < int(_SAMPLE_RATE * 0.15):
+            yield TranscribeResult(
+                text="",
+                language=(language or "").strip().lower() or "",
+                duration_sec=duration,
+                inference_ms=0,
+                cache_hash="",
+                cache_hit=False,
+                segments=[],
+                diarized=False,
+            )
+            return
         if duration > self._max_duration_sec:
             raise BackendError(
                 f"media is {duration:.0f}s; limit is {self._max_duration_sec:.0f}s",
@@ -337,6 +374,8 @@ class AsrService:
                 language=language,
                 timestamps=False,
                 dictate=True,
+                denoise=denoise,
+                silero_vad=silero_vad,
                 prompt=prompt,
             )
             with self._gate.exclusive():
@@ -355,6 +394,8 @@ class AsrService:
                         cache_hit=False,
                         segments=segments,
                         diarized=False,
+                        confidence=getattr(res, "confidence", None),
+                        low_confidence=bool(getattr(res, "low_confidence", False)),
                     )
         finally:
             try:
@@ -398,6 +439,8 @@ class AsrService:
         diarize: bool = False,
         min_speakers: int | None = None,
         max_speakers: int | None = None,
+        denoise: bool = False,
+        silero_vad: bool = True,
     ) -> TranscribeResult:
         # Diarization needs timed spans; force timestamps when speakers are on.
         want_diarize = bool(diarize) and not dictate
@@ -471,7 +514,27 @@ class AsrService:
 
         self._raise_if_cancelled()
         wav = load_mono_16k(p, cancel_check=self._raise_if_cancelled)
-        duration = len(wav) / float(_SAMPLE_RATE)
+        if dictate and (denoise or silero_vad):
+            from .audio_frontend import prepare_dictate_wav
+
+            wav = prepare_dictate_wav(
+                wav,
+                sample_rate=_SAMPLE_RATE,
+                denoise=denoise,
+                silero_trim=silero_vad,
+            )
+        duration = len(wav) / float(_SAMPLE_RATE) if len(wav) else 0.0
+        if dictate and len(wav) < int(_SAMPLE_RATE * 0.15):
+            return TranscribeResult(
+                text="",
+                language=(language or "").strip().lower() or "",
+                duration_sec=duration,
+                inference_ms=0,
+                cache_hash="",
+                cache_hit=False,
+                segments=[],
+                diarized=False,
+            )
         if duration > self._max_duration_sec:
             raise BackendError(
                 f"media is {duration:.0f}s; limit is {self._max_duration_sec:.0f}s",
@@ -542,6 +605,8 @@ class AsrService:
                     diarize=False,
                     min_speakers=min_speakers,
                     max_speakers=max_speakers,
+                    denoise=denoise,
+                    silero_vad=silero_vad,
                 )
                 try:
                     res = self._gate.run(
@@ -586,4 +651,6 @@ class AsrService:
             cache_hit=False,
             segments=segments,
             diarized=diarized,
+            confidence=getattr(res, "confidence", None),
+            low_confidence=bool(getattr(res, "low_confidence", False)),
         )

@@ -19,6 +19,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ..core.exceptions import TranscriptionCancelled
+from ..services.dictate_cleanup import cleanup_with_ollama
 from ..services.synth_cache import SynthCache
 from .deps import get_asr_service, get_synth_cache
 from .schemas import (
@@ -35,6 +36,24 @@ router = APIRouter(tags=["asr"])
 class AsrCancelResponse(BaseModel):
     state: str
     cancelled: bool
+
+
+class DictateCleanupBody(BaseModel):
+    transcript: str
+    language: str | None = None
+    app: str | None = None
+    title: str | None = None
+    tone: str | None = None
+    known_words: list[str] | None = None
+    ollama_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen2.5:3b"
+
+
+class DictateCleanupResponse(BaseModel):
+    text: str
+    used_llm: bool
+    model: str | None = None
+    error: str | None = None
 
 
 @router.get("/api/asr/status", response_model=AsrStatusResponse)
@@ -68,11 +87,42 @@ def cancel_transcribe(svc=Depends(get_asr_service)) -> AsrCancelResponse:
     return AsrCancelResponse(**svc.request_cancel())
 
 
+@router.post("/api/asr/dictate/cleanup", response_model=DictateCleanupResponse)
+def dictate_cleanup(body: DictateCleanupBody) -> DictateCleanupResponse:
+    """Optional LLM polish for sealed dictation utterances (Ollama)."""
+    result = cleanup_with_ollama(
+        body.transcript,
+        ollama_url=body.ollama_url,
+        model=body.model,
+        known_words=body.known_words,
+        app=body.app,
+        title=body.title,
+        language=body.language,
+        tone=body.tone,
+    )
+    return DictateCleanupResponse(
+        text=result.get("text") or "",
+        used_llm=bool(result.get("used_llm")),
+        model=result.get("model"),
+        error=result.get("error"),
+    )
+
+
+def _form_bool(value: str | bool | None, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
 @router.post("/api/asr/dictate", response_model=AsrTranscribeResponse)
 def dictate(
     file: UploadFile = File(...),
     language: str | None = Form(None),
     prompt: str | None = Form(None),
+    denoise: str | None = Form(None),
+    silero_vad: str | None = Form(None),
     svc=Depends(get_asr_service),
 ) -> AsrTranscribeResponse:
     """Short-clip dictation for global voice typing (no timestamps / cache)."""
@@ -81,7 +131,22 @@ def dictate(
         tmp_path = tmp.name
         shutil.copyfileobj(file.file, tmp)
     try:
-        result = svc.dictate_file(tmp_path, language=language, prompt=prompt)
+        result = svc.dictate_file(
+            tmp_path,
+            language=language,
+            prompt=prompt,
+            denoise=_form_bool(denoise, False),
+            silero_vad=_form_bool(silero_vad, True),
+        )
+    except Exception:
+        log.exception(
+            "dictate failed lang=%r prompt_len=%s denoise=%s silero=%s",
+            language,
+            len(prompt or ""),
+            denoise,
+            silero_vad,
+        )
+        raise
     finally:
         try:
             Path(tmp_path).unlink(missing_ok=True)
@@ -95,6 +160,8 @@ def dictate_stream(
     file: UploadFile = File(...),
     language: str | None = Form(None),
     prompt: str | None = Form(None),
+    denoise: str | None = Form(None),
+    silero_vad: str | None = Form(None),
     svc=Depends(get_asr_service),
 ) -> StreamingResponse:
     """SSE token/prefix partials for live dictation overlay."""
@@ -102,16 +169,24 @@ def dictate_stream(
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp_path = tmp.name
         shutil.copyfileobj(file.file, tmp)
+    want_denoise = _form_bool(denoise, False)
+    want_silero = _form_bool(silero_vad, True)
 
     def event_gen():
         try:
             for result in svc.dictate_stream_file(
-                tmp_path, language=language, prompt=prompt
+                tmp_path,
+                language=language,
+                prompt=prompt,
+                denoise=want_denoise,
+                silero_vad=want_silero,
             ):
                 payload = {
                     "text": result.text,
                     "language": result.language,
                     "inference_ms": result.inference_ms,
+                    "confidence": result.confidence,
+                    "low_confidence": result.low_confidence,
                 }
                 yield f"data: {json.dumps(payload)}\n\n"
             yield "data: [DONE]\n\n"

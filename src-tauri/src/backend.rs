@@ -1181,9 +1181,31 @@ pub async fn start_backend(app: AppHandle, state: State<'_, BackendState>) -> Re
         .arg("--device")
         .arg("auto")
         .arg("--port")
-        .arg(port.to_string())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .arg(port.to_string());
+
+    // Persist backend stdio — null sinks hid every ASR crash from the user.
+    let log_dir = runtime.join("backend").join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let stdio_path = log_dir.join("backend-stdio.log");
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&stdio_path)
+    {
+        Ok(file) => {
+            match file.try_clone() {
+                Ok(clone) => {
+                    cmd.stdout(Stdio::from(file)).stderr(Stdio::from(clone));
+                }
+                Err(_) => {
+                    cmd.stdout(Stdio::from(file)).stderr(Stdio::null());
+                }
+            }
+        }
+        Err(_) => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
 
     let models = runtime.join("backend").join("models");
     let _ = std::fs::create_dir_all(&models);

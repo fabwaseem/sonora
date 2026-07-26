@@ -60,10 +60,39 @@ log = logging.getLogger(__name__)
 
 
 def _configure_logging(level: str) -> None:
-    logging.basicConfig(
-        level=level.upper(),
-        format="%(asctime)s %(levelname)-7s [%(name)s] %(message)s",
-    )
+    """Console + rotating file under backend/logs (Tauri discards stdio)."""
+    fmt = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
+    root = logging.getLogger()
+    root.setLevel(level.upper())
+    # Avoid duplicate handlers when create_app / reload runs twice.
+    if not root.handlers:
+        logging.basicConfig(level=level.upper(), format=fmt)
+    try:
+        from logging.handlers import RotatingFileHandler
+
+        log_dir = Path(__file__).resolve().parent / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "sonora-backend.log"
+        already = any(
+            isinstance(h, RotatingFileHandler)
+            and getattr(h, "baseFilename", "").endswith("sonora-backend.log")
+            for h in root.handlers
+        )
+        if not already:
+            fh = RotatingFileHandler(
+                log_path,
+                maxBytes=2_000_000,
+                backupCount=3,
+                encoding="utf-8",
+            )
+            fh.setFormatter(logging.Formatter(fmt))
+            fh.setLevel(level.upper())
+            root.addHandler(fh)
+            logging.getLogger(__name__).info("File logging → %s", log_path)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "Could not open backend file log", exc_info=True
+        )
 
 
 def _mount_frontend(app: FastAPI, dist_dir: Path) -> None:

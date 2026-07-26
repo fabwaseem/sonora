@@ -72,6 +72,11 @@ export async function apiFetch(
   for (const [k, v] of Object.entries(auth)) {
     if (!headers.has(k)) headers.set(k, v);
   }
+  // FormData must set its own multipart boundary — a pre-set Content-Type
+  // (or some WebView Header merges) causes TypeError: Expected boundary…
+  if (typeof FormData !== "undefined" && init?.body instanceof FormData) {
+    headers.delete("Content-Type");
+  }
   return fetch(input, { ...init, headers });
 }
 

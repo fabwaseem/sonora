@@ -1,5 +1,6 @@
 /** Preferences for global voice typing (dictation). */
 
+/** toggle = push to record (2nd press types); ptt = hold to record (release types). */
 export type DictationMode = "toggle" | "ptt";
 export type InjectMethod = "auto" | "uia" | "unicode" | "clipboard";
 
@@ -27,12 +28,17 @@ export interface DictationPrefs {
   removeFillers: boolean;
   /** Boundary-safe "new line" / "new paragraph" / "bullet point" */
   spokenCommands: boolean;
-  /** Seconds of silence before sealing an utterance (0 = ~0.75s default) */
+  /**
+   * Seconds of silence before sealing an utterance.
+   * Premium default ~0.25s (Silero-style speech_end); 0 = use 0.25.
+   */
   silenceTimeoutSec: number;
   /** Max seconds per session */
   maxSeconds: number;
-  /** How often to re-transcribe while speaking (ms) */
+  /** How often to re-transcribe while speaking (ms). Target ~250–750. */
   chunkMs: number;
+  /** Rolling PCM window sent on mid-ticks (seconds). */
+  ringBufferSec: number;
   closeToTray: boolean;
   /** Launch Sonora when Windows signs in */
   startWithWindows: boolean;
@@ -40,13 +46,36 @@ export interface DictationPrefs {
   floatingMic: boolean;
   /** Gate Whisper with energy VAD (skip silent chunks) */
   vadEnabled: boolean;
+  /** Server-side Silero VAD trim/gate on dictate clips */
+  sileroVad: boolean;
+  /** Optional DeepFilterNet denoise before ASR (needs deepfilternet installed) */
+  deepFilterDenoise: boolean;
   /** Stream token partials to the overlay while dictating */
   streamingPartials: boolean;
+  /**
+   * Prefer browser AGC/NS. OpenWhispr disables these for lower latency;
+   * leave on for noisy mics, off for cleaner raw capture.
+   */
+  browserAudioProcessing: boolean;
+  /** Optional LLM cleanup via local Ollama (final utterance only). */
+  llmCleanup: boolean;
+  /** Force LLM cleanup when mean token confidence is below threshold. */
+  cleanupOnLowConfidence: boolean;
+  confidenceThreshold: number;
+  ollamaUrl: string;
+  ollamaModel: string;
+  /** Inject window-title terms into ASR prompt + cleanup dictionary. */
+  contextInjection: boolean;
+  /** Learn dictionary corrections from post-inject field edits (Windows UIA). */
+  autoLearn: boolean;
   /** Per-process language overrides */
   appLanguageProfiles: AppLanguageProfile[];
 }
 
 const KEY = "vs.dictation.prefs";
+/** Bump when shipping new premium defaults so older installs adopt them once. */
+const PREFS_VERSION = 2;
+const VERSION_KEY = "vs.dictation.prefs.version";
 
 export const DEFAULT_DICTATION_PREFS: DictationPrefs = {
   enabled: true,
@@ -61,21 +90,41 @@ export const DEFAULT_DICTATION_PREFS: DictationPrefs = {
   autoCapitalize: true,
   removeFillers: true,
   spokenCommands: true,
-  silenceTimeoutSec: 0.75,
+  // Silero-style speech_end ≈ 250ms — don't wait a full second.
+  silenceTimeoutSec: 0.25,
   maxSeconds: 60,
-  chunkMs: 2000,
+  // Faster than classic 2s; streaming path goes even lower.
+  chunkMs: 750,
+  ringBufferSec: 5,
   closeToTray: true,
   startWithWindows: false,
   floatingMic: false,
   vadEnabled: true,
+  sileroVad: true,
+  deepFilterDenoise: false,
   streamingPartials: true,
+  browserAudioProcessing: true,
+  llmCleanup: false,
+  cleanupOnLowConfidence: true,
+  confidenceThreshold: 0.72,
+  ollamaUrl: "http://127.0.0.1:11434",
+  ollamaModel: "qwen2.5:3b",
+  contextInjection: true,
+  autoLearn: true,
   appLanguageProfiles: [],
 };
 
 export function readDictationPrefs(): DictationPrefs {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return { ...DEFAULT_DICTATION_PREFS };
+    if (!raw) {
+      try {
+        localStorage.setItem(VERSION_KEY, String(PREFS_VERSION));
+      } catch {
+        /* ignore */
+      }
+      return { ...DEFAULT_DICTATION_PREFS };
+    }
     const parsed = JSON.parse(raw) as Partial<DictationPrefs>;
     const profiles = Array.isArray(parsed.appLanguageProfiles)
       ? parsed.appLanguageProfiles
@@ -87,11 +136,38 @@ export function readDictationPrefs(): DictationPrefs {
           .filter((p) => p.exe)
           .slice(0, 50)
       : [];
-    return {
+    const prefs: DictationPrefs = {
       ...DEFAULT_DICTATION_PREFS,
       ...parsed,
+      silenceTimeoutSec:
+        typeof parsed.silenceTimeoutSec === "number"
+          ? parsed.silenceTimeoutSec
+          : DEFAULT_DICTATION_PREFS.silenceTimeoutSec,
+      chunkMs:
+        typeof parsed.chunkMs === "number"
+          ? parsed.chunkMs
+          : DEFAULT_DICTATION_PREFS.chunkMs,
+      ringBufferSec:
+        typeof parsed.ringBufferSec === "number"
+          ? parsed.ringBufferSec
+          : DEFAULT_DICTATION_PREFS.ringBufferSec,
       appLanguageProfiles: profiles,
     };
+
+    // One-shot adopt faster endpointing / decode cadence from v2 pipeline.
+    const ver = Number(localStorage.getItem(VERSION_KEY) || "0");
+    if (ver < PREFS_VERSION) {
+      if (prefs.silenceTimeoutSec >= 0.7) prefs.silenceTimeoutSec = 0.25;
+      if (prefs.chunkMs >= 1500) prefs.chunkMs = 750;
+      if (!parsed.ringBufferSec) prefs.ringBufferSec = 5;
+      try {
+        localStorage.setItem(VERSION_KEY, String(PREFS_VERSION));
+        localStorage.setItem(KEY, JSON.stringify(prefs));
+      } catch {
+        /* ignore */
+      }
+    }
+    return prefs;
   } catch {
     return { ...DEFAULT_DICTATION_PREFS };
   }

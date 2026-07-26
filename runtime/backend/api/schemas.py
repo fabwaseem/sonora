@@ -178,6 +178,7 @@ class AsrSegmentModel(BaseModel):
     end: float
     text: str
     speaker: str | None = None
+    confidence: float | None = None
 
 
 class AsrTranscribeResponse(BaseModel):
@@ -189,6 +190,8 @@ class AsrTranscribeResponse(BaseModel):
     cache_hit: bool = False
     segments: list[AsrSegmentModel] = []
     diarized: bool = False
+    confidence: float | None = None
+    low_confidence: bool = False
 
 
 class VoiceTranscribeBody(BaseModel):

@@ -152,10 +152,17 @@ function apply(s: DictationStatus) {
     startWave();
   }
 
-  const detail =
-    s.error ||
-    (s.phase === "listening" || s.phase === "busy" ? s.partial : "");
-  partial.textContent = detail || "";
+  // Prefer live transcript; only show errors when there's nothing else.
+  const live =
+    s.phase === "listening" || s.phase === "busy" ? s.partial : "";
+  let detail = live || s.error || "";
+  // Truncate for the bar; full text stays on title (hover) + DevTools.
+  if (detail.length > 72) detail = `${detail.slice(0, 70)}…`;
+  partial.textContent = detail;
+  if (s.error) {
+    partial.title = s.error;
+    console.error("[dictation overlay]", s.error);
+  }
 
   if (s.phase === "listening") {
     micLevel = Math.min(1, Math.max(0, s.level || 0));

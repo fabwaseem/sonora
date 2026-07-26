@@ -64,3 +64,8 @@ misaki[en]>=0.9.4
 # Optional: flash-attn for faster inference on supported GPUs (Ampere+).
 # Skipped by default; install manually if you have CUDA 11.8/12.x and want it.
 # pip install flash-attn --no-build-isolation
+
+# Optional dictation stack (install as needed):
+#   pip install sherpa-onnx          # Parakeet / Nemotron ASR
+#   pip install deepfilternet        # DeepFilterNet denoise (torch)
+# Silero VAD loads via torch.hub (snakers4/silero-vad) — no extra package.

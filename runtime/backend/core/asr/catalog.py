@@ -90,6 +90,41 @@ ASR_CATALOG: dict[str, dict[str, Any]] = {
         "model_url": "https://huggingface.co/kingabzpro/whisper-large-v3-urdu",
         "specialized_language": "ur",
     },
+    # sherpa-onnx Parakeet / Nemotron (URL packs, not HF snapshot).
+    "parakeet-tdt": {
+        "repo_id": "local/parakeet-tdt",
+        "size": "~650 MB",
+        "label": "Parakeet TDT",
+        "display_name": "Parakeet TDT 0.6B",
+        "description": (
+            "NVIDIA Parakeet offline ASR (sherpa-onnx). Fast dictation with "
+            "strong punctuation — prefer for English-first low latency."
+        ),
+        "tier": "speed",
+        "license": "CC-BY-4.0",
+        "model_url": (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"
+        ),
+        "engine_class": "parakeet",
+    },
+    "nemotron-streaming": {
+        "repo_id": "local/nemotron-streaming",
+        "size": "~600 MB",
+        "label": "Nemotron Streaming",
+        "display_name": "Nemotron Streaming EN",
+        "description": (
+            "NVIDIA Nemotron 560ms streaming ASR (sherpa-onnx). Best live "
+            "partials for dictation; English-focused."
+        ),
+        "tier": "streaming",
+        "license": "CC-BY-4.0",
+        "model_url": (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+            "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25.tar.bz2"
+        ),
+        "engine_class": "parakeet",
+    },
 }
 
 #: Default when no `.last_asr` is saved.

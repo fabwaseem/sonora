@@ -310,6 +310,39 @@ mod win {
         Ok(())
     }
 
+    /// Read the focused control's text via UIA ValuePattern (for auto-learn).
+    pub fn read_focused_text() -> Result<String, String> {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId,
+        };
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
+                    .map_err(|e| format!("UIA init failed: {e}"))?;
+            let element = automation
+                .GetFocusedElement()
+                .map_err(|e| format!("No focused UIA element: {e}"))?;
+
+            let pattern = element
+                .GetCurrentPattern(UIA_ValuePatternId)
+                .map_err(|_| "Focused control has no ValuePattern".to_string())?;
+            let value: IUIAutomationValuePattern = pattern
+                .cast()
+                .map_err(|_| "ValuePattern cast failed".to_string())?;
+            let current = value
+                .CurrentValue()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            Ok(current)
+        }
+    }
+
     /// Append via UI Automation ValuePattern when the focused control supports it.
     pub fn inject_via_uia(text: &str) -> Result<(), String> {
         use windows::core::{BSTR, Interface};
@@ -501,6 +534,101 @@ pub fn dictation_foreground_app() -> ForegroundApp {
             title: String::new(),
         }
     }
+}
+
+#[tauri::command]
+pub fn dictation_read_focused_text() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        win::read_focused_text()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Focused text read is only supported on Windows".into())
+    }
+}
+
+/// POST a WAV clip to `/api/asr/dictate` from Rust.
+/// Avoids WebView2 FormData/fetch TypeErrors that break the floating overlay.
+#[tauri::command]
+pub async fn dictation_asr_dictate(
+    backend_url: String,
+    wav_bytes: Vec<u8>,
+    language: Option<String>,
+    prompt: Option<String>,
+    silero_vad: Option<bool>,
+    denoise: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    if wav_bytes.is_empty() {
+        return Err("Empty audio clip".into());
+    }
+    let base = backend_url.trim_end_matches('/');
+    let url = format!("{base}/api/asr/dictate");
+
+    let file = reqwest::multipart::Part::bytes(wav_bytes)
+        .file_name("dictate.wav")
+        .mime_str("audio/wav")
+        .map_err(|e| format!("multipart file: {e}"))?;
+
+    let mut form = reqwest::multipart::Form::new().part("file", file);
+    if let Some(lang) = language.as_deref().filter(|s| !s.is_empty()) {
+        form = form.text("language", lang.to_string());
+    }
+    if let Some(p) = prompt.as_deref().filter(|s| !s.is_empty()) {
+        form = form.text("prompt", p.to_string());
+    }
+    form = form.text(
+        "silero_vad",
+        if silero_vad.unwrap_or(true) {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    form = form.text(
+        "denoise",
+        if denoise.unwrap_or(false) {
+            "true"
+        } else {
+            "false"
+        },
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+
+    let res = client
+        .post(&url)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("Can't reach speech backend ({e})"))?;
+
+    let status = res.status();
+    let body = res
+        .text()
+        .await
+        .map_err(|e| format!("read dictate response: {e}"))?;
+
+    if !status.is_success() {
+        let detail = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| {
+                v.get("detail")
+                    .and_then(|d| d.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| body.chars().take(200).collect());
+        return Err(if detail.is_empty() {
+            format!("Dictate failed ({status})")
+        } else {
+            detail
+        });
+    }
+
+    serde_json::from_str(&body).map_err(|e| format!("invalid dictate JSON: {e}"))
 }
 
 #[tauri::command]

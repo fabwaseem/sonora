@@ -203,6 +203,8 @@ export const ASR_DOWNLOADABLE = new Set([
   "whisper-large-v3",
   "whisper-urdu-turbo",
   "whisper-urdu",
+  "parakeet-tdt",
+  "nemotron-streaming",
 ]);
 
 export type AsrPrimaryAction = "active" | "download" | "switch";
@@ -290,6 +292,8 @@ export const DELETABLE = new Set([
   "whisper-large-v3",
   "whisper-urdu-turbo",
   "whisper-urdu",
+  "parakeet-tdt",
+  "nemotron-streaming",
   "speaker-embed",
 ]);
 
@@ -309,6 +313,8 @@ export const MODEL_SIZE_LABEL: Record<string, string> = {
   "whisper-large-v3": "~3.0 GB",
   "whisper-urdu-turbo": "~1.6 GB",
   "whisper-urdu": "~3.0 GB",
+  "parakeet-tdt": "~650 MB",
+  "nemotron-streaming": "~600 MB",
   "speaker-embed": "~360 MB",
 };
 
@@ -316,6 +322,7 @@ export const ASR_TIER_LABEL: Record<string, string> = {
   fastest: "Fastest",
   fast: "Fast",
   speed: "Speed",
+  streaming: "Streaming",
   balanced: "Recommended",
   quality: "Best quality",
 };

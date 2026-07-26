@@ -12,6 +12,7 @@ from typing import Any
 
 from . import AsrEngine
 from .catalog import ASR_CATALOG, DEFAULT_ASR_ENGINE, normalize_asr_name
+from .parakeet_engine import ParakeetEngine
 from .whisper_engine import WhisperEngine
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,12 @@ class AsrEngineManager:
         self._state_dir = state_dir
         self._engines: dict[str, AsrEngine] = {}
         for name, spec in ASR_CATALOG.items():
+            if spec.get("engine_class") == "parakeet":
+                self._engines[name] = ParakeetEngine(
+                    name=name,
+                    device_request=device_request,
+                )
+                continue
             self._engines[name] = WhisperEngine(
                 name=name,
                 display_name=str(spec["display_name"]),
@@ -136,6 +143,27 @@ class AsrEngineManager:
         out: list[dict[str, Any]] = []
         for name, eng in self._engines.items():
             spec = ASR_CATALOG.get(name, {})
+            if spec.get("engine_class") == "parakeet":
+                downloaded = eng.downloaded()
+                out.append(
+                    {
+                        "name": name,
+                        "display_name": eng.display_name,
+                        "description": eng.description,
+                        "license": eng.license,
+                        "model_url": eng.model_url,
+                        "model_id": name,
+                        "loaded": eng.is_loaded(),
+                        "downloaded": downloaded,
+                        "partial": False,
+                        "active": name == self._active,
+                        "size": spec.get("size") or "",
+                        "tier": spec.get("tier") or "",
+                        "specialized_language": None,
+                        "languages": eng.languages(),
+                    }
+                )
+                continue
             repo_id = str(spec.get("repo_id") or getattr(eng, "_model_id", ""))
             allow, ignore = catalog_filters_for_repo(repo_id) if repo_id else (None, None)
             state = (
