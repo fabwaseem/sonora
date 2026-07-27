@@ -13,7 +13,8 @@
     "protect:backend": "python scripts/protect_backend.py",
     "icons": "node scripts/generate-icons.mjs",
     "release": "node scripts/release.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:llm": "node --experimental-strip-types src/modules/llm/utils/guards.test.ts"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

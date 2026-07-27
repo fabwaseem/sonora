@@ -167,7 +167,8 @@ class ModelDeleter:
 
     def _run(self, engine_name: str) -> None:
         try:
-            repo_id = MODEL_CATALOG[engine_name]["repo_id"]
+            cat = MODEL_CATALOG[engine_name]
+            repo_id = cat["repo_id"]
             self._stop_download_if_needed(engine_name)
 
             engine = self._live_engine(engine_name)
@@ -184,29 +185,50 @@ class ModelDeleter:
                     self._append(f"Unload warning: {exc}")
                 time.sleep(0.5)
 
-            target = self._resolve(repo_id)
-            if target is None:
-                self._append("No cached weights found — nothing to delete.")
-            else:
-                self._append(f"Deleting weights at {target} …")
-                self._remove(Path(target))
-                self._append("Done. Disk space reclaimed.")
+            # URL packs (Parakeet / Nemotron) live outside the HF hub cache.
+            if cat.get("download_kind") == "parakeet":
+                from backend.core.asr.parakeet_engine import (
+                    delete_model,
+                    model_downloaded,
+                    model_partial,
+                )
 
-            # Drop companion caches (e.g. XTTS Urdu-FT → base dvae/mel).
-            for companion in (MODEL_CATALOG.get(engine_name) or {}).get(
-                "companions"
-            ) or []:
-                c_repo = companion.get("repo_id")
-                if not c_repo:
-                    continue
-                c_target = self._resolve(c_repo)
-                if c_target is None:
-                    continue
-                self._append(f"Deleting companion cache {c_repo} …")
-                try:
-                    self._remove(Path(c_target))
-                except Exception as exc:  # noqa: BLE001
-                    self._append(f"Companion delete warning: {exc}")
+                if not model_downloaded(engine_name) and not model_partial(
+                    engine_name
+                ):
+                    self._append("No cached weights found — nothing to delete.")
+                else:
+                    removed = delete_model(engine_name)
+                    if not removed:
+                        self._append(
+                            "No cached weights found — nothing to delete."
+                        )
+                    else:
+                        for path in removed:
+                            self._append(f"Deleted {path}")
+                        self._append("Done. Disk space reclaimed.")
+            else:
+                target = self._resolve(repo_id)
+                if target is None:
+                    self._append("No cached weights found — nothing to delete.")
+                else:
+                    self._append(f"Deleting weights at {target} …")
+                    self._remove(Path(target))
+                    self._append("Done. Disk space reclaimed.")
+
+                # Drop companion caches when a catalog entry lists them.
+                for companion in cat.get("companions") or []:
+                    c_repo = companion.get("repo_id")
+                    if not c_repo:
+                        continue
+                    c_target = self._resolve(c_repo)
+                    if c_target is None:
+                        continue
+                    self._append(f"Deleting companion cache {c_repo} …")
+                    try:
+                        self._remove(Path(c_target))
+                    except Exception as exc:  # noqa: BLE001
+                        self._append(f"Companion delete warning: {exc}")
 
             with self._lock:
                 self._state = "deleted"

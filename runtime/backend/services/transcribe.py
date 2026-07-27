@@ -364,7 +364,16 @@ class AsrService:
             )
         if not self.engine.is_loaded():
             self._raise_if_cancelled()
-            self.engine.load()
+            try:
+                self.engine.load()
+            except BackendError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise BackendError(
+                    f"failed to load speech model: {exc}",
+                    code="asr_unavailable",
+                    http_status=503,
+                ) from exc
 
         import soundfile as sf
 
@@ -548,7 +557,16 @@ class AsrService:
 
         if not self.engine.is_loaded():
             self._raise_if_cancelled()
-            self.engine.load()
+            try:
+                self.engine.load()
+            except BackendError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise BackendError(
+                    f"failed to load speech model: {exc}",
+                    code="asr_unavailable",
+                    http_status=503,
+                ) from exc
 
         # Hand the engine a normalized 16 kHz mono WAV so it never has to know
         # about the caller's container format.

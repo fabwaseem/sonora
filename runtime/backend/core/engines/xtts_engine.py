@@ -2,7 +2,7 @@
 
 Runs the community `coqui-tts` fork inside `backend/venv-xtts` (transformers/
 torch pins conflict with the main Sonora venv). Default weights are
-`suhaibrashid17/XTTS-v2-Urdu-FT` — multilingual XTTS-v2 with native Urdu.
+stock `coqui/XTTS-v2` (CPML multilingual zero-shot cloning).
 
 XTTS is clone-only: every synth needs a reference WAV + language id.
 """
@@ -43,9 +43,6 @@ def _normalize_language_id(value: str | None, default: str = "en") -> str:
         return "zh-cn"
     if candidate in SUPPORTED_LANGUAGE_IDS:
         return candidate
-    # Soft-accept ur even if catalog drifts — Urdu-FT checkpoints need it.
-    if candidate == "ur":
-        return "ur"
     log.warning(
         "Unsupported XTTS language_id %r (got %r); falling back to %r.",
         candidate,
@@ -70,24 +67,27 @@ class XttsEngine(Engine):
     """Proxy to an XTTS-v2 worker running in backend/venv-xtts."""
 
     name = "xtts"
-    display_name = "XTTS v2 Urdu-FT"
-    license = "MIT (Urdu-FT) / CPML if using stock coqui/XTTS-v2"
-    model_url = "https://huggingface.co/suhaibrashid17/XTTS-v2-Urdu-FT"
+    display_name = "XTTS v2"
+    license = "CPML"
+    model_url = "https://huggingface.co/coqui/XTTS-v2"
     description = (
-        "XTTS-v2 Urdu fine-tune — multilingual zero-shot cloning with native "
-        "Urdu (`ur`), plus the standard XTTS language set. Runs in its own "
-        "isolated environment."
+        "Coqui XTTS-v2 — multilingual zero-shot voice cloning. "
+        "Runs in its own isolated environment."
     )
 
     def __init__(
         self,
-        model_id: str = "suhaibrashid17/XTTS-v2-Urdu-FT",
+        model_id: str = "coqui/XTTS-v2",
         device_request: str = "cuda",
         default_language_id: str = "en",
         worker_python: Path | None = None,
         worker_script: Path | None = None,
     ) -> None:
-        self._model_id = model_id
+        mid = (model_id or "coqui/XTTS-v2").strip()
+        # Migrated installs may still point at the removed Urdu-FT checkpoint.
+        if "urdu" in mid.lower():
+            mid = "coqui/XTTS-v2"
+        self._model_id = mid
         self._device_request = device_request
         self._default_language_id = _normalize_language_id(default_language_id, "en")
         self._worker_python = Path(worker_python) if worker_python else _default_worker_python()

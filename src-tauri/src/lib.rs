@@ -1,5 +1,6 @@
 mod backend;
 mod dictation;
+mod llm;
 
 use backend::BackendState;
 use dictation::CloseToTray;
@@ -43,6 +44,7 @@ pub fn run() {
             dictation::dictation_get_autostart,
             dictation::dictation_set_autostart,
             dictation::dictation_set_close_to_tray,
+            llm::llm_http_proxy,
         ])
         .setup(|app| {
             backend::cleanup_legacy_install_files(app.handle());

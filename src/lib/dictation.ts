@@ -145,7 +145,6 @@ class DictationController {
   private speechGate: SpeechGateState = createSpeechGateState();
   private sampleRate = 48000;
   private committed = "";
-  private lastFull = "";
   private chunkTimer: number | null = null;
   private maxTimer: number | null = null;
   private transcribing = false;
@@ -169,8 +168,6 @@ class DictationController {
   private sessionTitle = "";
   private sessionContextWords: string[] = [];
   private sessionProcMs = 0;
-  /** Accumulated committed text across sealed utterances in one session. */
-  private sessionPrefix = "";
   private learnTimer: number | null = null;
   private lastLowConfidence = false;
   /** Full-session PCM; we only ASR + inject when the hotkey ends the take. */
@@ -496,9 +493,7 @@ class DictationController {
     this.sessionTitle = "";
     this.sessionContextWords = [];
     this.sessionProcMs = 0;
-    this.sessionPrefix = "";
     this.committed = "";
-    this.lastFull = "";
     this.sessionDidEdit = false;
     this.spokeInUtterance = false;
     this.speechFrames = 0;
@@ -911,7 +906,6 @@ class DictationController {
     this.vad = null;
     this.sessionInjected = "";
     this.committed = "";
-    this.sessionPrefix = "";
     this.sessionProcMs = 0;
     this.sessionContextWords = [];
     this.sessionChunks = [];
@@ -1057,15 +1051,7 @@ class DictationController {
               ? "coding"
               : undefined,
           },
-          {
-            enabled: true,
-            backendUrl:
-              typeof window !== "undefined" && window.location.port === "1420"
-                ? ""
-                : this.backendUrl,
-            ollamaUrl: this.prefs.ollamaUrl,
-            model: this.prefs.ollamaModel,
-          },
+          { enabled: true },
         );
         if (cleaned.text) {
           text = polishTranscript(cleaned.text, {
@@ -1098,7 +1084,6 @@ class DictationController {
       }
       this.committed = typed;
       this.sessionInjected = typed;
-      this.lastFull = typed;
       this.sessionProcMs += Math.max(0, Math.round(performance.now() - t0));
     } catch (err) {
       if (gen !== this.gen) return;

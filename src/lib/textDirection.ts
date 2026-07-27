@@ -63,7 +63,7 @@ const CYRILLIC = /[\u0400-\u04FF]/;
 
 /**
  * Guess speech language from script when the picker is Auto.
- * Critical for XTTS Urdu-FT: Nastaliq text must not go out as ``en``.
+ * Nastaliq / Arabic-script text must not go out as ``en``.
  */
 export function inferLanguageFromText(text?: string | null): string | null {
   const s = text ?? "";

@@ -143,11 +143,10 @@ QWEN_NAME_TO_ISO: dict[str, str] = {
     v.lower(): k for k, v in QWEN_ISO_TO_NAME.items()
 }
 
-# Coqui XTTS languages (Urdu-FT checkpoint — native `ur` + multilingual set).
-# UI uses "zh"; engine maps to wire format "zh-cn" at synthesize time.
+# Coqui stock XTTS-v2 languages. UI uses "zh"; engine maps to "zh-cn".
 XTTS_LANGUAGE_IDS: tuple[str, ...] = (
     "en", "es", "fr", "de", "it", "pt", "pl", "tr", "ru", "nl",
-    "cs", "ar", "zh", "ja", "hu", "ko", "hi", "ur",
+    "cs", "ar", "zh", "ja", "hu", "ko", "hi",
 )
 
 # OmniVoice covers 600+ languages. Per-engine picker lists this common set;
@@ -270,7 +269,7 @@ def infer_language_from_text(text: str | None) -> str | None:
     """Guess a speech language from script when the UI language is Auto.
 
     Prefers Urdu over generic Arabic when Urdu-specific letters appear —
-    critical for XTTS Urdu-FT quality (must use ``language=ur``, not ``en``).
+    critical for Urdu TTS quality (must use ``language=ur``, not ``en``).
     """
     s = text or ""
     if not s.strip():

@@ -144,6 +144,8 @@ class AsrEngineManager:
         for name, eng in self._engines.items():
             spec = ASR_CATALOG.get(name, {})
             if spec.get("engine_class") == "parakeet":
+                from .parakeet_engine import model_partial
+
                 downloaded = eng.downloaded()
                 out.append(
                     {
@@ -155,7 +157,7 @@ class AsrEngineManager:
                         "model_id": name,
                         "loaded": eng.is_loaded(),
                         "downloaded": downloaded,
-                        "partial": False,
+                        "partial": (not downloaded) and model_partial(name),
                         "active": name == self._active,
                         "size": spec.get("size") or "",
                         "tier": spec.get("tier") or "",

@@ -56,7 +56,7 @@ const XTTS: EngineCfgHints = {
   ...VIBEVOICE,
   name: "xtts",
   noop: true,
-  hint: "XTTS Urdu-FT ignores CFG — quality comes from the reference clip and speech language.",
+  hint: "XTTS ignores CFG — quality comes from the reference clip and speech language.",
 };
 
 const VOXCPM: EngineCfgHints = {

@@ -64,9 +64,8 @@ class Settings(BaseSettings):
 
     qwen_model_id: str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 
-    # Coqui XTTS (isolated venv). Default is the Urdu fine-tune (native `ur`).
-    # Override with coqui/XTTS-v2 for the stock CPML multilingual checkpoint.
-    xtts_model_id: str = "suhaibrashid17/XTTS-v2-Urdu-FT"
+    # Coqui XTTS (isolated venv) — stock multilingual CPML checkpoint.
+    xtts_model_id: str = "coqui/XTTS-v2"
     xtts_default_language_id: str = "en"
 
     # Server
@@ -94,7 +93,7 @@ class Settings(BaseSettings):
 
     # Speech-to-text (Whisper family). Not a TTS engine — see services/transcribe.py.
     # Catalog keys: whisper-tiny | whisper-small | whisper-turbo | whisper-distil |
-    # whisper-large-v3 | whisper-urdu-turbo | whisper-urdu
+    # whisper-large-v3 | parakeet-tdt | nemotron-streaming
     asr_default_engine: str = "whisper-turbo"
     # Legacy HF id override (unused when AsrEngineManager catalog is active).
     asr_model_id: str = "openai/whisper-large-v3-turbo"

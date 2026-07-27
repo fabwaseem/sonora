@@ -87,10 +87,7 @@ def test_asr_catalog_manager_lists_tiers(tmp_path):
     names = mgr.list_names()
     assert names[0] == "whisper-tiny"
     assert "whisper-turbo" in names and "whisper-large-v3" in names
-    assert "whisper-urdu-turbo" in names and "whisper-urdu" in names
-    urdu = mgr.get_engine("whisper-urdu-turbo")
-    assert getattr(urdu, "_specialized_language", None) == "ur"
-    assert urdu._model_id == "kingabzpro/whisper-large-v3-turbo-urdu"
+    assert "whisper-urdu-turbo" not in names and "whisper-urdu" not in names
     mgr.activate("whisper-small")
     assert mgr.active_name == "whisper-small"
     assert (tmp_path / ".last_asr").read_text(encoding="utf-8").strip() == "whisper-small"

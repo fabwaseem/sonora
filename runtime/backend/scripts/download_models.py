@@ -68,22 +68,16 @@ MODEL_CATALOG: dict[str, dict] = {
         "label": "OmniVoice",
     },
     "xtts": {
-        # Urdu-FT: multilingual XTTS-v2 + native Urdu (`ur`). ~5.7 GB.
-        "repo_id": "suhaibrashid17/XTTS-v2-Urdu-FT",
-        "size": "~5.7 GB",
-        "label": "XTTS v2 Urdu-FT",
+        # Stock Coqui XTTS-v2 (CPML) — multilingual zero-shot cloning.
+        "repo_id": "coqui/XTTS-v2",
+        "size": "~1.9 GB",
+        "label": "XTTS v2",
         "allow_patterns": [
             "model.pth",
             "config.json",
             "vocab.json",
-            "tokenizer.py",
-        ],
-        # dvae/mel_stats live on the stock Coqui repo; FT snapshot omits them.
-        "companions": [
-            {
-                "repo_id": "coqui/XTTS-v2",
-                "allow_patterns": ["dvae.pth", "mel_stats.pth"],
-            }
+            "dvae.pth",
+            "mel_stats.pth",
         ],
     },
     "voxcpm": {
@@ -133,20 +127,6 @@ MODEL_CATALOG: dict[str, dict] = {
         "size": "~3.0 GB",
         "label": "Whisper Large v3 (ASR)",
         "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
-    },
-    "whisper-urdu-turbo": {
-        "repo_id": "kingabzpro/whisper-large-v3-turbo-urdu",
-        "size": "~1.6 GB",
-        "label": "Whisper Urdu Turbo (ASR)",
-        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
-        "ignore_patterns": ["runs/*", "training_args.bin"],
-    },
-    "whisper-urdu": {
-        "repo_id": "kingabzpro/whisper-large-v3-urdu",
-        "size": "~3.0 GB",
-        "label": "Whisper Urdu Large (ASR)",
-        "allow_patterns": list(_WHISPER_TRANSFORMERS_ALLOW),
-        "ignore_patterns": ["runs/*", "training_args.bin"],
     },
     # Speaker embeddings for STT diarization (WavLM-SV). Lazy-downloaded on
     # first Speakers run; listed so `download_models` / Downloads UI can prefetch.

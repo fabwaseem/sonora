@@ -71,7 +71,7 @@ class EngineManager:
         voxcpm_model_id: str = "openbmb/VoxCPM2",
         voxcpm_inference_timesteps: int = 10,
         qwen_model_id: str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-        xtts_model_id: str = "suhaibrashid17/XTTS-v2-Urdu-FT",
+        xtts_model_id: str = "coqui/XTTS-v2",
         xtts_default_language_id: str = "en",
         state_dir: Path | None = None,
     ) -> None:

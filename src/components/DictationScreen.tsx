@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { HotkeyCapture } from "@/components/HotkeyCapture";
 import { Select } from "@/components/ui/select";
 import { StudioFade } from "@/components/ui/studio-fade";
+import { Switch } from "@/components/ui/switch";
 import { dictation } from "@/lib/dictation";
 import { type DictationPrefs } from "@/lib/dictationPrefs";
 import {
@@ -32,20 +33,13 @@ import {
   type DictationHistoryEntry,
   type DictationStats,
 } from "@/lib/dictationStore";
-import { probeOllama } from "@/lib/dictationCleanup";
+import { probeLlm } from "@/lib/dictationCleanup";
 import {
-  voiceCommandsByCategory,
-  type VoiceCommandCategory,
-} from "@/lib/dictationVoiceCommands";
+  getLlmService,
+  type LlmHealthSnapshot,
+  type LlmUserSettings,
+} from "@/modules/llm";
 import { cn } from "@/lib/utils";
-
-const VOICE_CAT_LABELS: Record<VoiceCommandCategory, string> = {
-  format: "Format",
-  punctuation: "Punctuation",
-  edit: "Edit",
-  select: "Selection",
-  nav: "Navigation",
-};
 
 type Tab = "home" | "history" | "dictionary" | "settings";
 
@@ -112,9 +106,25 @@ export function DictationScreen({
   const [toInput, setToInput] = useState("");
   const [status, setStatus] = useState(() => dictation.getStatus());
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [llmSettings, setLlmSettings] = useState<LlmUserSettings>(() =>
+    getLlmService().getSettings(),
+  );
+  const [llmHealth, setLlmHealth] = useState<LlmHealthSnapshot | null>(null);
+  const [llmBusy, setLlmBusy] = useState(false);
 
   useEffect(() => {
     return dictation.subscribe(setStatus);
+  }, []);
+
+  useEffect(() => {
+    const llm = getLlmService();
+    llm.health.start();
+    const unsub = llm.health.subscribe(setLlmHealth);
+    void llm.health.refresh();
+    return () => {
+      unsub();
+      llm.health.stop();
+    };
   }, []);
 
   useEffect(() => {
@@ -182,7 +192,7 @@ export function DictationScreen({
   ];
 
   const langOptions = [
-    { value: "", label: "Auto-detect (robust, session lock)" },
+    { value: "", label: "Auto-detect" },
     ...(asrLanguages.length
       ? asrLanguages.map((l) => ({
           value: l.code,
@@ -193,19 +203,6 @@ export function DictationScreen({
           { value: "ur", label: "Urdu" },
           { value: "hi", label: "Hindi" },
         ]),
-  ];
-
-  const hintOptions = [
-    { value: "en", label: "English" },
-    { value: "ur", label: "Urdu" },
-    { value: "hi", label: "Hindi" },
-    { value: "ar", label: "Arabic" },
-    { value: "fa", label: "Persian" },
-    { value: "es", label: "Spanish" },
-    { value: "fr", label: "French" },
-    { value: "de", label: "German" },
-    { value: "zh", label: "Chinese" },
-    { value: "ja", label: "Japanese" },
   ];
 
   const activeIdx = TABS.findIndex((t) => t.id === tab);
@@ -225,21 +222,24 @@ export function DictationScreen({
             Global voice typing — speak anywhere Windows is focused.
           </p>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={prefs.enabled}
-          title={prefs.enabled ? "Disable dictation" : "Enable dictation"}
-          onClick={() => patch({ enabled: !prefs.enabled })}
-          className={cn(
-            "rounded-full px-3 py-1.5 text-[11px] font-medium transition-colors",
-            prefs.enabled
-              ? "bg-[var(--color-success)]/15 text-[var(--color-success)] hover:bg-[var(--color-success)]/25"
-              : "bg-[var(--color-inset)] text-[var(--color-muted)] hover:bg-[var(--color-surface-2)]",
-          )}
-        >
-          {prefs.enabled ? "Enabled" : "Disabled"}
-        </button>
+        <label className="flex items-center gap-2.5">
+          <span
+            className={cn(
+              "text-[12px] font-medium",
+              prefs.enabled
+                ? "text-[var(--color-success)]"
+                : "text-[var(--color-muted)]",
+            )}
+          >
+            {prefs.enabled ? "Enabled" : "Disabled"}
+          </span>
+          <Switch
+            checked={prefs.enabled}
+            onCheckedChange={(enabled) => patch({ enabled })}
+            title={prefs.enabled ? "Disable dictation" : "Enable dictation"}
+            aria-label={prefs.enabled ? "Disable dictation" : "Enable dictation"}
+          />
+        </label>
       </header>
 
       <div className="px-5 pb-3">
@@ -598,29 +598,13 @@ export function DictationScreen({
 
         {tab === "settings" ? (
           <StudioFade key="settings" id="dict-settings" className="flex flex-col gap-4">
-            <label className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
-              <span className="text-[13px] text-[var(--color-fg)]">
-                Enable global dictation
-              </span>
-              <input
-                type="checkbox"
-                checked={prefs.enabled}
-                onChange={(e) => patch({ enabled: e.target.checked })}
-              />
-            </label>
-
-            <div>
-              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-                Hotkey
-              </span>
-              <HotkeyCapture
-                value={prefs.hotkey}
-                onChange={(hotkey) => patch({ hotkey })}
-                onCapturingChange={(active) => {
-                  void dictation.setHotkeyCaptureActive(active);
-                }}
-              />
-            </div>
+            <HotkeyCapture
+              value={prefs.hotkey}
+              onChange={(hotkey) => patch({ hotkey })}
+              onCapturingChange={(active) => {
+                void dictation.setHotkeyCaptureActive(active);
+              }}
+            />
 
             <label className="block">
               <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
@@ -633,11 +617,11 @@ export function DictationScreen({
                 options={[
                   {
                     value: "ptt",
-                    label: "Hold to record (type on release)",
+                    label: "Hold to record",
                   },
                   {
                     value: "toggle",
-                    label: "Push to record (type on 2nd press)",
+                    label: "Push to record",
                   },
                 ]}
               />
@@ -665,314 +649,123 @@ export function DictationScreen({
                 onChange={(v) => patch({ language: v })}
                 options={langOptions}
               />
-              <p className="mt-1.5 text-[11px] text-[var(--color-faint)]">
-                Auto-detect scores Whisper language-id, remaps ar/fa↔ur
-                confusions, locks the session language, and strips mixed-script
-                junk so takes stay clean.
-              </p>
             </label>
 
-            {!prefs.language ? (
-              <>
-                <label className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
-                  <span className="text-[13px] text-[var(--color-fg)]">
-                    Lock language after first detection
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={prefs.lockDetectedLanguage}
-                    onChange={(e) =>
-                      patch({ lockDetectedLanguage: e.target.checked })
-                    }
+            <div className="overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)]">
+              {(
+                [
+                  ["floatingMic", "Floating mic button"],
+                  ["startWithWindows", "Start with Windows"],
+                  ["closeToTray", "Close to tray"],
+                ] as const
+              ).map(([key, label], i, arr) => (
+                <label
+                  key={key}
+                  className={cn(
+                    "flex cursor-pointer items-center justify-between gap-4 px-3.5 py-3 transition-colors hover:bg-[var(--color-surface-2)]/40",
+                    i < arr.length - 1 && "border-b border-[var(--color-border)]",
+                  )}
+                >
+                  <span className="text-[13px] text-[var(--color-fg)]">{label}</span>
+                  <Switch
+                    checked={Boolean(prefs[key])}
+                    onCheckedChange={(v) => patch({ [key]: v })}
+                    aria-label={label}
                   />
                 </label>
+              ))}
+            </div>
 
-                <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
-                  <div className="text-[13px] text-[var(--color-fg)]">
-                    Auto-detect language hints
+            <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] p-3.5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--color-fg)]">
+                    llama.cpp cleanup
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-                    Prefer these when Whisper is unsure (empty = all languages).
+                  <p className="mt-0.5 text-[12px] text-[var(--color-muted)]">
+                    Always on when llama-server is reachable.
                   </p>
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {hintOptions.map((h) => {
-                      const on = prefs.autoLanguageHints.includes(h.value);
-                      return (
-                        <button
-                          key={h.value}
-                          type="button"
-                          onClick={() => {
-                            const set = new Set(prefs.autoLanguageHints);
-                            if (on) set.delete(h.value);
-                            else set.add(h.value);
-                            patch({
-                              autoLanguageHints: [...set],
-                            });
-                          }}
-                          className={cn(
-                            "rounded-md border px-2 py-1 text-[11px]",
-                            on
-                              ? "border-[var(--color-accent)]/50 bg-[var(--color-accent)]/15 text-[var(--color-fg)]"
-                              : "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)]",
-                          )}
-                        >
-                          {h.label}
-                        </button>
-                      );
-                    })}
-                  </div>
                 </div>
-              </>
-            ) : null}
-
-            <label className="block">
-              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-                Text injection
-              </span>
-              <Select
-                value={prefs.injectMethod}
-                shape="soft"
-                onChange={(v) =>
-                  patch({ injectMethod: v as DictationPrefs["injectMethod"] })
-                }
-                options={[
-                  { value: "auto", label: "Auto (UIA → type → paste)" },
-                  { value: "uia", label: "UI Automation ValuePattern" },
-                  { value: "unicode", label: "Type characters" },
-                  { value: "clipboard", label: "Clipboard paste" },
-                ]}
-              />
-            </label>
-
-            <label className="block">
-              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-                Silence timeout (seconds)
-              </span>
-              <input
-                type="number"
-                min={0.15}
-                max={3}
-                step={0.05}
-                value={prefs.silenceTimeoutSec}
-                onChange={(e) =>
-                  patch({
-                    silenceTimeoutSec: Math.min(
-                      3,
-                      Math.max(0.15, Number(e.target.value) || 0.25),
-                    ),
-                  })
-                }
-                className="w-full rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-2.5 text-[13px] text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]/50"
-              />
-              <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-                Endpointing hangover. Premium default is 0.25s (Silero-style).
-              </p>
-            </label>
-
-            <label className="block">
-              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-                Decode interval (ms)
-              </span>
-              <input
-                type="number"
-                min={250}
-                max={3000}
-                step={50}
-                value={prefs.chunkMs}
-                onChange={(e) =>
-                  patch({
-                    chunkMs: Math.min(
-                      3000,
-                      Math.max(250, Number(e.target.value) || 750),
-                    ),
-                  })
-                }
-                className="w-full rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-2.5 text-[13px] text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]/50"
-              />
-              <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-                How often to re-decode while speaking. Streaming uses ~55% of
-                this (floor 250ms).
-              </p>
-            </label>
-
-            <label className="block">
-              <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-                Ring buffer (seconds)
-              </span>
-              <input
-                type="number"
-                min={2}
-                max={12}
-                step={1}
-                value={prefs.ringBufferSec}
-                onChange={(e) =>
-                  patch({
-                    ringBufferSec: Math.min(
-                      12,
-                      Math.max(2, Number(e.target.value) || 5),
-                    ),
-                  })
-                }
-                className="w-full rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-2.5 text-[13px] text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]/50"
-              />
-            </label>
-
-            {(
-              [
-                ["requireTextFocus", "Require text field focus"],
-                ["removeFillers", "Remove filler words (um, uh)"],
-                [
-                  "spokenCommands",
-                  "Voice commands (new line, undo, select…)",
-                ],
-                ["autoPunctuation", "Spoken punctuation (when commands off)"],
-                ["autoCapitalize", "Auto-capitalize"],
-                ["vadEnabled", "Client energy VAD (skip silent GPU work)"],
-                ["sileroVad", "Silero VAD on server (trim / gate clips)"],
-                ["deepFilterDenoise", "DeepFilterNet denoise (optional install)"],
-                ["streamingPartials", "Streaming ASR partials"],
-                ["browserAudioProcessing", "Browser AGC / noise suppression"],
-                ["contextInjection", "Context from active window title"],
-                ["llmCleanup", "LLM cleanup via Ollama (final pass)"],
-                ["cleanupOnLowConfidence", "LLM cleanup when confidence is low"],
-                ["autoLearn", "Auto-learn dictionary from field edits"],
-                ["floatingMic", "Floating mic button"],
-                ["startWithWindows", "Start with Windows"],
-                ["closeToTray", "Close to tray"],
-              ] as const
-            ).map(([key, label]) => (
-              <label
-                key={key}
-                className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3"
-              >
-                <span className="text-[13px] text-[var(--color-fg)]">{label}</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(prefs[key])}
-                  onChange={(e) => patch({ [key]: e.target.checked })}
-                />
-              </label>
-            ))}
-
-            {prefs.spokenCommands ? (
-              <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-3">
-                <div className="text-[13px] font-medium text-[var(--color-fg)]">
-                  Voice command cheatsheet
-                </div>
-                <p className="mt-1 text-[12px] text-[var(--color-muted)]">
-                  Say these alone or after your sentence. Examples: “hello new
-                  line”, “undo”, “select previous paragraph”.
-                </p>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  {(
-                    Object.entries(voiceCommandsByCategory()) as [
-                      VoiceCommandCategory,
-                      ReturnType<typeof voiceCommandsByCategory>[VoiceCommandCategory],
-                    ][]
-                  ).map(([cat, cmds]) => (
-                    <div key={cat}>
-                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--color-faint)]">
-                        {VOICE_CAT_LABELS[cat]}
-                      </div>
-                      <ul className="space-y-1 text-[12px] text-[var(--color-muted)]">
-                        {cmds.slice(0, cat === "punctuation" ? 8 : 99).map((c) => (
-                          <li key={c.id}>
-                            <span className="text-[var(--color-fg)]">
-                              {c.phrases[0]}
-                            </span>
-                            {c.phrases.length > 1 ? (
-                              <span className="text-[var(--color-faint)]">
-                                {" "}
-                                / {c.phrases[1]}
-                              </span>
-                            ) : null}
-                          </li>
-                        ))}
-                        {cat === "punctuation" && cmds.length > 8 ? (
-                          <li className="text-[var(--color-faint)]">
-                            + period, comma, quotes, brackets, @ # _ / …
-                          </li>
-                        ) : null}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[11px]",
+                    llmHealth?.online
+                      ? "bg-[var(--color-success)]/15 text-[var(--color-success)]"
+                      : "bg-[var(--color-danger)]/15 text-[var(--color-danger)]",
+                  )}
+                >
+                  {llmHealth?.online ? "Online" : "Offline"}
+                </span>
               </div>
-            ) : null}
 
-            {prefs.cleanupOnLowConfidence || prefs.llmCleanup ? (
-              <label className="block">
+              <label className="mb-3 block">
                 <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-                  Confidence threshold
+                  Server URL
                 </span>
                 <input
-                  type="number"
-                  min={0.4}
-                  max={0.95}
-                  step={0.01}
-                  value={prefs.confidenceThreshold}
-                  onChange={(e) =>
-                    patch({
-                      confidenceThreshold: Math.min(
-                        0.95,
-                        Math.max(0.4, Number(e.target.value) || 0.72),
-                      ),
-                    })
-                  }
-                  className="w-full rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] px-3.5 py-2.5 text-[13px] text-[var(--color-fg)] outline-none focus:border-[var(--color-accent)]/50"
+                  value={llmSettings.serverUrl}
+                  onChange={(e) => {
+                    const next = getLlmService().updateSettings({
+                      serverUrl: e.target.value,
+                    });
+                    setLlmSettings(next);
+                  }}
+                  placeholder="http://127.0.0.1:8080"
+                  className="w-full rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[13px] outline-none"
                 />
-                <p className="mt-1 text-[11px] text-[var(--color-faint)]">
-                  Mean token confidence below this triggers LLM cleanup (default
-                  0.72).
-                </p>
               </label>
-            ) : null}
 
-            {prefs.llmCleanup ? (
-              <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] p-3.5">
-                <p className="mb-3 text-[12px] text-[var(--color-muted)]">
-                  Final-pass polish via local Ollama (OpenWhispr-style cleanup).
-                  Partials stay fast; only sealed utterances are refined.
-                </p>
-                <label className="mb-3 block">
-                  <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-                    Ollama URL
-                  </span>
-                  <input
-                    value={prefs.ollamaUrl}
-                    onChange={(e) => patch({ ollamaUrl: e.target.value })}
-                    className="w-full rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[13px] outline-none"
-                  />
-                </label>
-                <label className="mb-3 block">
-                  <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-                    Model
-                  </span>
-                  <input
-                    value={prefs.ollamaModel}
-                    onChange={(e) => patch({ ollamaModel: e.target.value })}
-                    placeholder="qwen2.5:3b"
-                    className="w-full rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[13px] outline-none"
-                  />
-                </label>
+              <label className="mb-3 block">
+                <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
+                  Model
+                </span>
+                <Select
+                  value={llmSettings.preferredModel}
+                  shape="soft"
+                  onChange={(v) => {
+                    setLlmBusy(true);
+                    void getLlmService()
+                      .selectModel(v, { warmup: true })
+                      .finally(() => {
+                        setLlmSettings(getLlmService().getSettings());
+                        setLlmBusy(false);
+                        void getLlmService().health.refresh();
+                      });
+                  }}
+                  options={[
+                    { value: "", label: "Select from /v1/models…" },
+                    ...(llmHealth?.models || []).map((m) => ({
+                      value: m.id,
+                      label: m.id,
+                    })),
+                  ]}
+                />
+              </label>
+
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={llmBusy}
+                  onClick={() => {
+                    void probeLlm().then((r) => window.alert(r.message));
+                  }}
+                >
+                  Test cleanup
+                </Button>
                 <Button
                   type="button"
                   size="sm"
                   variant="ghost"
                   onClick={() => {
-                    void probeOllama(
-                      dictation.getBackendUrl(),
-                      prefs.ollamaUrl,
-                      prefs.ollamaModel,
-                    ).then((r) => {
-                      window.alert(r.message);
-                    });
+                    void getLlmService().health.refresh().then(setLlmHealth);
                   }}
                 >
-                  Test Ollama
+                  Refresh
                 </Button>
               </div>
-            ) : null}
+            </div>
 
             <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-inset)] p-3.5">
               <div className="mb-2 flex items-center justify-between gap-2">

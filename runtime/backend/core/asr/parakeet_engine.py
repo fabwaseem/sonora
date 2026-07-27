@@ -16,6 +16,7 @@ from typing import Any
 
 from . import AsrEngine, AsrRequest, AsrResult
 
+
 log = logging.getLogger(__name__)
 
 _SAMPLE_RATE = 16000
@@ -84,6 +85,10 @@ def _required_files(model_dir: Path) -> list[Path]:
     ]
 
 
+def _archive_path(name: str) -> Path:
+    return parakeet_models_root() / f"{name}.tar.bz2"
+
+
 def model_downloaded(name: str) -> bool:
     if name not in PARAKEET_MODELS:
         return False
@@ -91,8 +96,63 @@ def model_downloaded(name: str) -> bool:
     return all(p.is_file() for p in _required_files(d))
 
 
-def download_model(name: str, progress_cb=None) -> Path:
-    """Download + extract a Parakeet/Nemotron pack. Returns model dir."""
+def model_partial(name: str) -> bool:
+    """True when a pack is mid-download / mid-extract (not ready to use)."""
+    if name not in PARAKEET_MODELS or model_downloaded(name):
+        return False
+    if _archive_path(name).is_file():
+        return True
+    d = _model_dir(name)
+    if not d.is_dir():
+        return False
+    return any(p.exists() for p in _required_files(d)) or any(d.iterdir())
+
+
+def delete_model(name: str) -> list[Path]:
+    """Remove extract dir + leftover archive. Returns paths that were removed."""
+    if name not in PARAKEET_MODELS:
+        raise KeyError(name)
+    removed: list[Path] = []
+    root = parakeet_models_root()
+    targets = [_model_dir(name), _archive_path(name)]
+    # Older incomplete names / nested leftovers under extract root.
+    for path in targets:
+        if not path.exists():
+            continue
+        if path.is_dir():
+            from backend.core.model_cache import robust_rmtree
+
+            robust_rmtree(path)
+        else:
+            try:
+                path.unlink()
+            except OSError:
+                from backend.core.model_cache import robust_rmtree
+
+                robust_rmtree(path)
+        removed.append(path)
+    # Drop empty root so UI/cache scans stay clean.
+    try:
+        if root.is_dir() and not any(root.iterdir()):
+            root.rmdir()
+    except OSError:
+        pass
+    return removed
+
+
+def download_model(
+    name: str,
+    progress_cb=None,
+    *,
+    should_cancel=None,
+) -> Path:
+    """Download + extract a Parakeet/Nemotron pack. Returns model dir.
+
+    ``progress_cb`` may be:
+    - ``Callable[[str], None]`` — legacy log-only (kept for callers/tests)
+    - ``Callable[..., None]`` accepting kwargs
+      ``downloaded`` / ``total`` / ``message`` for live byte progress
+    """
     if name not in PARAKEET_MODELS:
         raise KeyError(name)
     if model_downloaded(name):
@@ -103,18 +163,55 @@ def download_model(name: str, progress_cb=None) -> Path:
     root = parakeet_models_root()
     root.mkdir(parents=True, exist_ok=True)
     archive = root / f"{name}.tar.bz2"
-    if progress_cb:
-        progress_cb(f"Downloading {name}…")
+
+    def _emit(*, downloaded: int | None = None, total: int | None = None, message: str | None = None) -> None:
+        if not progress_cb:
+            return
+        try:
+            progress_cb(downloaded=downloaded, total=total, message=message)
+        except TypeError:
+            # Legacy string-only callbacks.
+            if message:
+                progress_cb(message)
+            elif downloaded is not None and total and total > 0:
+                progress_cb(
+                    f"{name}: {downloaded / 1048576:.0f}/{total / 1048576:.0f} MB"
+                )
+
+    _emit(message=f"Downloading {name}…")
     log.info("Downloading Parakeet model %s from %s", name, url)
 
-    def _report(block_num: int, block_size: int, total: int) -> None:
-        if progress_cb and total > 0:
-            done = min(total, block_num * block_size)
-            progress_cb(f"{name}: {done / 1048576:.0f}/{total / 1048576:.0f} MB")
+    last_log_mb = [-1]
 
-    urllib.request.urlretrieve(url, archive, reporthook=_report)
-    if progress_cb:
-        progress_cb(f"Extracting {name}…")
+    def _report(block_num: int, block_size: int, total_size: int) -> None:
+        if should_cancel and should_cancel():
+            raise InterruptedError("Download cancelled")
+        done = int(block_num) * int(block_size)
+        total = int(total_size) if total_size and total_size > 0 else None
+        if total is not None:
+            done = min(total, done)
+        _emit(downloaded=done, total=total)
+        # Throttle log spam (urlretrieve fires every block).
+        mb = done // (16 * 1048576)  # every ~16 MB
+        if mb != last_log_mb[0]:
+            last_log_mb[0] = mb
+            if total:
+                _emit(
+                    message=(
+                        f"{name}: {done / 1048576:.0f}/{total / 1048576:.0f} MB"
+                    )
+                )
+
+    try:
+        urllib.request.urlretrieve(url, archive, reporthook=_report)
+    except InterruptedError:
+        try:
+            archive.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    _emit(message=f"Extracting {name}…")
     with tarfile.open(archive, "r:bz2") as tf:
         tf.extractall(root)
     try:
@@ -124,6 +221,7 @@ def download_model(name: str, progress_cb=None) -> Path:
     d = _model_dir(name)
     if not model_downloaded(name):
         raise FileNotFoundError(f"Parakeet extract incomplete: {d}")
+    _emit(message=f"Ready: {name}")
     return d
 
 
@@ -163,18 +261,56 @@ class ParakeetEngine(AsrEngine):
     def is_loaded(self) -> bool:
         return self._recognizer is not None
 
-    def _provider(self) -> str:
+    def _provider_candidates(self) -> list[str]:
         req = (self._device_request or "auto").lower()
         if req == "cpu":
-            return "cpu"
+            return ["cpu"]
+        if req == "cuda":
+            return ["cuda", "cpu"]
         try:
             import torch
 
             if torch.cuda.is_available():
-                return "cuda"
+                return ["cuda", "cpu"]
         except Exception:  # noqa: BLE001
             pass
-        return "cpu"
+        return ["cpu"]
+
+    def _build_recognizer(self, sherpa_onnx, d: Path, provider: str):
+        """Create offline (Parakeet TDT) or online (Nemotron) recognizer.
+
+        NeMo packs require an explicit ``model_type`` — without it sherpa-onnx
+        can abort the process (which surfaces in the UI as "Failed to fetch").
+        """
+        enc = str(d / "encoder.int8.onnx")
+        dec = str(d / "decoder.int8.onnx")
+        join = str(d / "joiner.int8.onnx")
+        tokens = str(d / "tokens.txt")
+        if self._runtime == "online":
+            # Nemotron streaming packs use feat_dim=80 (see sherpa-onnx docs).
+            return sherpa_onnx.OnlineRecognizer.from_transducer(
+                tokens=tokens,
+                encoder=enc,
+                decoder=dec,
+                joiner=join,
+                num_threads=2,
+                sample_rate=_SAMPLE_RATE,
+                feature_dim=80,
+                provider=provider,
+                decoding_method="greedy_search",
+                model_type="nemotron",
+            )
+        # Official k2-fsa example for parakeet-tdt-0.6b-v3-int8.
+        return sherpa_onnx.OfflineRecognizer.from_transducer(
+            enc,
+            dec,
+            join,
+            tokens,
+            num_threads=2,
+            provider=provider,
+            decoding_method="greedy_search",
+            model_type="nemo_transducer",
+        )
 
     def load(self) -> None:
         if self.is_loaded():
@@ -183,38 +319,56 @@ class ParakeetEngine(AsrEngine):
             import sherpa_onnx
         except ImportError as exc:
             raise RuntimeError(
-                "sherpa-onnx is not installed. Run: pip install sherpa-onnx"
+                "sherpa-onnx is not installed. "
+                "Install it into the Sonora backend venv: pip install sherpa-onnx"
             ) from exc
         if not self.downloaded():
             download_model(self.name)
         d = _model_dir(self.name)
-        provider = self._provider()
-        if self._runtime == "online":
-            self._recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
-                tokens=str(d / "tokens.txt"),
-                encoder=str(d / "encoder.int8.onnx"),
-                decoder=str(d / "decoder.int8.onnx"),
-                joiner=str(d / "joiner.int8.onnx"),
-                num_threads=2,
-                sample_rate=_SAMPLE_RATE,
-                feature_dim=80,
-                provider=provider,
-            )
-        else:
-            self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-                tokens=str(d / "tokens.txt"),
-                encoder=str(d / "encoder.int8.onnx"),
-                decoder=str(d / "decoder.int8.onnx"),
-                joiner=str(d / "joiner.int8.onnx"),
-                num_threads=2,
-                sample_rate=_SAMPLE_RATE,
-                feature_dim=80,
-                provider=provider,
-            )
-        log.info("Parakeet %s loaded (provider=%s)", self.name, provider)
+        last_err: Exception | None = None
+        for provider in self._provider_candidates():
+            try:
+                self._recognizer = self._build_recognizer(sherpa_onnx, d, provider)
+                log.info("Parakeet %s loaded (provider=%s)", self.name, provider)
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                log.warning(
+                    "Parakeet %s failed to load with provider=%s: %s",
+                    self.name,
+                    provider,
+                    exc,
+                )
+                self._recognizer = None
+        raise RuntimeError(
+            f"Failed to load {self.display_name}: {last_err}"
+        ) from last_err
 
     def unload(self) -> None:
         self._recognizer = None
+
+    def _stream_text(self, stream) -> str:
+        """Read recognized text from a sherpa stream.
+
+        Offline Parakeet exposes ``stream.result.text``. Online Nemotron does
+        not — text must come from ``recognizer.get_result(stream)``.
+        """
+        rec = self._recognizer
+        if rec is not None and hasattr(rec, "get_result"):
+            try:
+                got = rec.get_result(stream)
+            except Exception:  # noqa: BLE001
+                got = None
+            if got is not None:
+                text = getattr(got, "text", got)
+                if text is not None and str(text).strip():
+                    return str(text)
+        result = getattr(stream, "result", None)
+        if result is not None:
+            text = getattr(result, "text", result)
+            if text is not None:
+                return str(text)
+        return ""
 
     def _load_wav(self, path: str):
         import librosa
@@ -261,7 +415,7 @@ class ParakeetEngine(AsrEngine):
         stream = self._recognizer.create_stream()
         stream.accept_waveform(_SAMPLE_RATE, wav)
         self._recognizer.decode_stream(stream)
-        return self._recognizer.get_result(stream)
+        return self._stream_text(stream)
 
     def _online_decode(self, wav) -> str:
         stream = self._recognizer.create_stream()
@@ -279,7 +433,7 @@ class ParakeetEngine(AsrEngine):
         stream.input_finished()
         while self._recognizer.is_ready(stream):
             self._recognizer.decode_stream(stream)
-        return self._recognizer.get_result(stream)
+        return self._stream_text(stream)
 
     def transcribe_stream(self, req: AsrRequest):
         """Yield progressive text for online models; offline → single result."""
@@ -314,7 +468,7 @@ class ParakeetEngine(AsrEngine):
             stream.accept_waveform(_SAMPLE_RATE, wav[i : i + chunk])
             while self._recognizer.is_ready(stream):
                 self._recognizer.decode_stream(stream)
-            text = (self._recognizer.get_result(stream) or "").strip()
+            text = self._stream_text(stream).strip()
             if text and text != last:
                 last = text
                 yield AsrResult(
@@ -329,7 +483,7 @@ class ParakeetEngine(AsrEngine):
         stream.input_finished()
         while self._recognizer.is_ready(stream):
             self._recognizer.decode_stream(stream)
-        text = (self._recognizer.get_result(stream) or "").strip()
+        text = self._stream_text(stream).strip()
         yield AsrResult(
             text=text,
             language=lang,

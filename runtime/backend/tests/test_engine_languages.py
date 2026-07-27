@@ -78,11 +78,10 @@ def test_recommend_engines_for_language():
     sw = recommend_engines_for_language("sw")
     assert "chatterbox" in sw and "voxcpm" in sw
 
-    # Urdu: OmniVoice first, XTTS second (Urdu-FT path).
+    # Urdu: OmniVoice first (stock XTTS has no native `ur`).
     ur = recommend_engines_for_language("ur")
     assert ur[0] == "omnivoice"
-    assert "xtts" in ur
-    assert ur.index("xtts") < ur.index("voxcpm") if "voxcpm" in ur else True
+    assert "xtts" not in ur
 
 
 def test_xtts_exposes_languages():
@@ -90,7 +89,8 @@ def test_xtts_exposes_languages():
 
     eng = XttsEngine(worker_python=Path("x"), worker_script=Path("y"))
     codes = {e["code"] for e in eng.languages()}
-    assert "en" in codes and "ur" in codes and "hi" in codes
+    assert "en" in codes and "hi" in codes
+    assert "ur" not in codes
 
 
 def test_languages_in_info_dict():

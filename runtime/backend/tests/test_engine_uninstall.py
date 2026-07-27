@@ -129,6 +129,35 @@ def test_model_deleter_missing_dir_is_idempotent():
     assert removed == []  # nothing to remove
 
 
+def test_model_deleter_removes_parakeet_url_pack(tmp_path, monkeypatch):
+    """Parakeet weights live under models/parakeet-models, not HF hub."""
+    from backend.core.asr import parakeet_engine as pe
+    from backend.services.model_delete import ModelDeleter
+
+    root = tmp_path / "parakeet-models"
+    extract = root / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+    extract.mkdir(parents=True)
+    for name in (
+        "encoder.int8.onnx",
+        "decoder.int8.onnx",
+        "joiner.int8.onnx",
+        "tokens.txt",
+    ):
+        (extract / name).write_bytes(b"x")
+    (root / "parakeet-tdt.tar.bz2").write_bytes(b"archive")
+
+    monkeypatch.setattr(pe, "parakeet_models_root", lambda: root)
+
+    d = ModelDeleter(em=None, repo_dir_resolver=lambda r: None, remover=lambda p: None)
+    d.start("parakeet-tdt")
+    _wait_deleter(d)
+    s = d.status()
+    assert s["state"] == "deleted", s
+    assert not extract.exists()
+    assert not (root / "parakeet-tdt.tar.bz2").exists()
+    assert any("Deleted" in line for line in s["log"])
+
+
 def test_model_deleter_error_state():
     from backend.services.model_delete import ModelDeleter
 

@@ -281,8 +281,6 @@ def test_catalog_has_expected_engines():
         "whisper-turbo",
         "whisper-distil",
         "whisper-large-v3",
-        "whisper-urdu-turbo",
-        "whisper-urdu",
         "speaker-embed",
         "parakeet-tdt",
         "nemotron-streaming",
@@ -291,14 +289,11 @@ def test_catalog_has_expected_engines():
     assert dm.MODEL_CATALOG["nemotron-streaming"]["download_kind"] == "parakeet"
     assert dm.MODEL_CATALOG["kokoro"]["repo_id"] == "hexgrad/Kokoro-82M"
     assert dm.MODEL_CATALOG["omnivoice"]["repo_id"] == "k2-fsa/OmniVoice"
-    assert dm.MODEL_CATALOG["xtts"]["repo_id"] == "suhaibrashid17/XTTS-v2-Urdu-FT"
-    assert dm.MODEL_CATALOG["xtts"]["companions"][0]["repo_id"] == "coqui/XTTS-v2"
+    assert dm.MODEL_CATALOG["xtts"]["repo_id"] == "coqui/XTTS-v2"
+    assert "companions" not in dm.MODEL_CATALOG["xtts"]
     assert dm.MODEL_CATALOG["whisper-turbo"]["repo_id"] == "openai/whisper-large-v3-turbo"
-    assert (
-        dm.MODEL_CATALOG["whisper-urdu-turbo"]["repo_id"]
-        == "kingabzpro/whisper-large-v3-turbo-urdu"
-    )
-    assert dm.MODEL_CATALOG["whisper-urdu"]["repo_id"] == "kingabzpro/whisper-large-v3-urdu"
+    assert "whisper-urdu-turbo" not in dm.MODEL_CATALOG
+    assert "whisper-urdu" not in dm.MODEL_CATALOG
     # Large-v3 Hub dump is ~25 GB; we only fetch transformers safetensors (~3 GB).
     assert "model.safetensors" in dm.MODEL_CATALOG["whisper-large-v3"]["allow_patterns"]
     assert "pytorch_model.bin" not in dm.MODEL_CATALOG["whisper-large-v3"]["allow_patterns"]

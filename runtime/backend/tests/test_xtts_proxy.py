@@ -152,5 +152,5 @@ def test_engine_manager_registers_xtts(tmp_path):
     names = [e.name for e in em.list_engines()]
     assert "xtts" in names
     eng = em.get_engine("xtts")
-    assert eng.display_name == "XTTS v2 Urdu-FT"
+    assert eng.display_name == "XTTS v2"
     assert "installed" in eng.info()

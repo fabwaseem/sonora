@@ -44,9 +44,9 @@ def test_engines_expose_license_and_model_url():
     assert by_name["omnivoice"]["license"] == "Apache-2.0"
     assert by_name["voxcpm"]["license"] == "Apache-2.0"
     assert by_name["qwen"]["license"] == "Apache-2.0"
-    assert "MIT" in by_name["xtts"]["license"]
+    assert by_name["xtts"]["license"] == "CPML"
     assert by_name["xtts"]["model_url"] == (
-        "https://huggingface.co/suhaibrashid17/XTTS-v2-Urdu-FT"
+        "https://huggingface.co/coqui/XTTS-v2"
     )
     for e in by_name.values():
         assert e["model_url"].startswith("https://huggingface.co/")

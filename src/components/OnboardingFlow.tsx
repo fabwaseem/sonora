@@ -1152,10 +1152,7 @@ export function OnboardingFlow({ backendUrl, onComplete }: OnboardingFlowProps) 
                     .sort((a, b) => {
                       if (a.name === "whisper-turbo") return -1;
                       if (b.name === "whisper-turbo") return 1;
-                      // Keep Urdu fine-tunes after the general Whisper sizes.
-                      const urdu = (n: string) =>
-                        n.startsWith("whisper-urdu") ? 1 : 0;
-                      return urdu(a.name) - urdu(b.name);
+                      return 0;
                     })
                     .map((engine, index) => {
                       const size =

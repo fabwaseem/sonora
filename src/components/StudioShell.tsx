@@ -821,7 +821,7 @@ export function StudioShell({
       urduVoiceTipShownRef.current = true;
       pushToast({
         title: "Tip for clearer Urdu",
-        body: "Clone a short native Urdu clip in Voices — English references often sound unnatural with Urdu-FT.",
+        body: "Clone a short native Urdu clip in Voices — English references often sound unnatural for Urdu.",
         tone: "info",
       });
     }

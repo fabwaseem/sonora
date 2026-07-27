@@ -41,6 +41,12 @@ export default defineConfig(async () => ({
         target: "http://127.0.0.1:8880",
         changeOrigin: true,
       },
+      // llama.cpp server (OpenAI-compatible) — avoids WebView CORS in dev.
+      "/llama": {
+        target: "http://127.0.0.1:8080",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/llama/, ""),
+      },
     },
   },
 }));

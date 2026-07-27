@@ -179,10 +179,39 @@ class ModelDownloader:
         try:
             from backend.core.asr.parakeet_engine import download_model
 
-            def _log(msg: str) -> None:
-                self._log(msg)
+            progress = Progress(self)
+            last_downloaded = [0]
 
-            download_model(engine, progress_cb=_log)
+            def on_progress(
+                *,
+                downloaded: int | None = None,
+                total: int | None = None,
+                message: str | None = None,
+            ) -> None:
+                if message:
+                    progress.log(message)
+                if total is not None and total > 0:
+                    progress.set_total(int(total))
+                if downloaded is not None:
+                    done = int(downloaded)
+                    delta = done - last_downloaded[0]
+                    if delta > 0:
+                        progress.add_bytes(delta)
+                        last_downloaded[0] = done
+
+            download_model(
+                engine,
+                progress_cb=on_progress,
+                should_cancel=progress.cancelled,
+            )
+        except InterruptedError:
+            with self._lock:
+                if self._state != "cancelled":
+                    self._state = "cancelled"
+                    self._error = "Cancelled"
+                    self._returncode = -2
+                    self._log_lines.append("Download cancelled.")
+            return
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 if self._cancel.is_set() or self._state == "cancelled":
@@ -195,6 +224,8 @@ class ModelDownloader:
         with self._lock:
             if self._state == "cancelled" or self._cancel.is_set():
                 return
+            if self._total is not None:
+                self._downloaded = self._total
             self._state = "done"
             self._returncode = 0
 

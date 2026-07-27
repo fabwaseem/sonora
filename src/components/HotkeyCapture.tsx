@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Keyboard, X } from "@phosphor-icons/react";
-import { Button } from "@/components/ui/button";
+import { Keyboard, RadioButton } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 
 /** Map KeyboardEvent.code → Tauri global-shortcut token. */
@@ -119,26 +118,51 @@ function isValidShortcut(s: string): boolean {
   const parts = s.split("+").filter(Boolean);
   if (parts.length === 0) return false;
   const key = parts[parts.length - 1]!;
-  // Bare modifier-only is invalid
   if (
     key === "CommandOrControl" ||
     key === "Control" ||
     key === "Alt" ||
     key === "Shift" ||
-    key === "Super"
+    key === "Super" ||
+    key === "…"
   ) {
     return false;
   }
-  // Discourage system-reserved chords
   const lower = s.toLowerCase();
   if (
     lower === "alt+f4" ||
     lower === "commandorcontrol+w" ||
-    lower === "commandorcontrol+q"
+    lower === "commandorcontrol+q" ||
+    lower === "escape"
   ) {
     return false;
   }
   return true;
+}
+
+function Keycap({
+  label,
+  capturing,
+  pending,
+}: {
+  label: string;
+  capturing?: boolean;
+  pending?: boolean;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-8 min-w-8 items-center justify-center rounded-[8px] border px-2.5 font-mono text-[12px] font-semibold tracking-wide shadow-[inset_0_-1px_0_rgba(0,0,0,0.35)]",
+        pending
+          ? "border-dashed border-[var(--color-accent)]/45 bg-[var(--color-accent-soft)]/50 text-[var(--color-muted)]"
+          : capturing
+            ? "border-[var(--color-accent)]/45 bg-[var(--color-surface)] text-[var(--color-fg)]"
+            : "border-[var(--color-border)] bg-[var(--color-inset)] text-[var(--color-fg)]",
+      )}
+    >
+      {label}
+    </span>
+  );
 }
 
 interface HotkeyCaptureProps {
@@ -160,69 +184,79 @@ export function HotkeyCapture({
   const [capturing, setCapturing] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [justSet, setJustSet] = useState(false);
+  const draftRef = useRef<string | null>(null);
+  const capturingRef = useRef(false);
   const boxRef = useRef<HTMLDivElement>(null);
+  const justSetTimer = useRef<number | null>(null);
 
   const display = draft ?? value;
   const labels = shortcutToLabels(display);
+  const pendingEllipsis = Boolean(draft?.endsWith("+…"));
 
-  const stopCapture = useCallback(
-    (commit: boolean) => {
-      if (commit && draft) {
-        if (!isValidShortcut(draft)) {
-          setError("Choose a key with optional Ctrl / Alt / Shift.");
-          return;
-        }
-        onChange(draft);
+  const setDraftSafe = useCallback((next: string | null) => {
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
+
+  const cancelCapture = useCallback(() => {
+    if (!capturingRef.current) return;
+    capturingRef.current = false;
+    setCapturing(false);
+    setDraftSafe(null);
+    setError(null);
+    onCapturingChange?.(false);
+  }, [onCapturingChange, setDraftSafe]);
+
+  const commitShortcut = useCallback(
+    (shortcut: string) => {
+      if (!isValidShortcut(shortcut)) {
+        setError("Choose a key with optional Ctrl / Alt / Shift.");
+        return;
       }
+      onChange(shortcut);
+      capturingRef.current = false;
       setCapturing(false);
-      setDraft(null);
+      setDraftSafe(null);
       setError(null);
       onCapturingChange?.(false);
+      setJustSet(true);
+      if (justSetTimer.current) window.clearTimeout(justSetTimer.current);
+      justSetTimer.current = window.setTimeout(() => setJustSet(false), 1200);
     },
-    [draft, onChange, onCapturingChange],
+    [onChange, onCapturingChange, setDraftSafe],
   );
 
-  const startCapture = () => {
-    if (disabled) return;
+  const startCapture = useCallback(() => {
+    if (disabled || capturingRef.current) return;
+    capturingRef.current = true;
     setCapturing(true);
-    setDraft(null);
+    setDraftSafe(null);
     setError(null);
+    setJustSet(false);
     onCapturingChange?.(true);
-    // Focus container so key events land here even if click left the button.
     requestAnimationFrame(() => boxRef.current?.focus());
-  };
+  }, [disabled, onCapturingChange, setDraftSafe]);
 
   useEffect(() => {
     if (!capturing) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       e.preventDefault();
       e.stopPropagation();
 
       if (e.code === "Escape") {
-        stopCapture(false);
-        return;
-      }
-
-      // Enter confirms current draft (or keeps existing if none yet)
-      if (e.code === "Enter" || e.code === "NumpadEnter") {
-        if (draft && isValidShortcut(draft)) {
-          stopCapture(true);
-        } else if (!draft) {
-          setError("Press a key combination first.");
-        } else {
-          setError("That shortcut isn’t allowed.");
-        }
+        cancelCapture();
         return;
       }
 
       if (MODIFIER_CODES.has(e.code)) {
-        // Show live modifiers-only preview while holding
         const parts: string[] = [];
         if (e.ctrlKey || e.metaKey) parts.push("CommandOrControl");
         if (e.altKey) parts.push("Alt");
         if (e.shiftKey) parts.push("Shift");
-        setDraft(parts.length ? parts.join("+") + "+…" : null);
+        setDraftSafe(parts.length ? `${parts.join("+")}+…` : null);
         setError(null);
         return;
       }
@@ -234,72 +268,154 @@ export function HotkeyCapture({
       }
       if (!isValidShortcut(next)) {
         setError("Pick a different combination (avoid Alt+F4, Ctrl+W…).");
-        setDraft(next);
+        setDraftSafe(next);
         return;
       }
-      setDraft(next);
+      setDraftSafe(next);
       setError(null);
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      // If user released everything and we only had modifiers+…, clear preview
-      if (!draft?.endsWith("+…")) return;
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-        setDraft(null);
+      e.preventDefault();
+      e.stopPropagation();
+
+      const current = draftRef.current;
+
+      // Auto-commit when the main key is released.
+      if (
+        current &&
+        !current.endsWith("+…") &&
+        !MODIFIER_CODES.has(e.code) &&
+        isValidShortcut(current)
+      ) {
+        commitShortcut(current);
+        return;
       }
+
+      if (current?.endsWith("+…")) {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+          setDraftSafe(null);
+        }
+      }
+    };
+
+    const onBlurWindow = () => cancelCapture();
+    const onVisibility = () => {
+      if (document.hidden) cancelCapture();
     };
 
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlurWindow);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlurWindow);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [capturing, draft, stopCapture]);
+  }, [capturing, cancelCapture, commitShortcut, setDraftSafe]);
 
-  // If parent disables mid-capture, abort
   useEffect(() => {
-    if (disabled && capturing) stopCapture(false);
-  }, [disabled, capturing, stopCapture]);
+    if (disabled && capturing) cancelCapture();
+  }, [disabled, capturing, cancelCapture]);
+
+  useEffect(() => {
+    return () => {
+      if (justSetTimer.current) window.clearTimeout(justSetTimer.current);
+    };
+  }, []);
+
+  const hint = error
+    ? error
+    : capturing
+      ? pendingEllipsis
+        ? "Keep holding, then press a key…"
+        : labels.length
+          ? "Release to set · Esc to cancel"
+          : "Press your shortcut · Esc to cancel"
+      : justSet
+        ? "Shortcut updated"
+        : "Click anywhere to rebind · works system-wide";
 
   return (
-    <div className={cn("block", className)}>
-      <span className="mb-1.5 block text-[12px] text-[var(--color-muted)]">
-        Hotkey
-      </span>
+    <div
+      ref={boxRef}
+      role="button"
+      tabIndex={disabled ? -1 : 0}
+      aria-label="Global hotkey"
+      aria-pressed={capturing}
+      onClick={() => {
+        if (!capturing) startCapture();
+      }}
+      onKeyDown={(e) => {
+        if (capturing || disabled) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          startCapture();
+        }
+      }}
+      className={cn(
+        "group relative overflow-hidden rounded-[14px] border outline-none transition-[border-color,background-color,box-shadow] duration-200",
+        capturing
+          ? "cursor-default border-[var(--color-accent)]/55 bg-[color-mix(in_srgb,var(--color-accent)_8%,var(--color-inset))] shadow-[0_0_0_1px_color-mix(in_srgb,var(--color-accent)_28%,transparent)]"
+          : justSet
+            ? "cursor-pointer border-[var(--color-success)]/45 bg-[color-mix(in_srgb,var(--color-success)_8%,var(--color-inset))]"
+            : "cursor-pointer border-[var(--color-border)] bg-[var(--color-inset)] hover:border-[color-mix(in_srgb,var(--color-fg)_18%,var(--color-border))] hover:bg-[var(--color-surface-2)]/35 focus-visible:border-[var(--color-accent)]/50 focus-visible:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_28%,transparent)]",
+        disabled && "pointer-events-none opacity-50",
+        className,
+      )}
+    >
+      {capturing ? (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 h-px bg-[linear-gradient(90deg,transparent,var(--color-accent),transparent)] opacity-80"
+        />
+      ) : null}
 
-      <div
-        ref={boxRef}
-        tabIndex={capturing ? 0 : -1}
-        role="group"
-        aria-label="Hotkey shortcut"
-        className={cn(
-          "rounded-[12px] border p-3 outline-none transition-colors",
-          capturing
-            ? "border-[var(--color-accent)]/60 bg-[var(--color-accent-soft)]/40 ring-1 ring-[var(--color-accent)]/35"
-            : "border-[var(--color-border)] bg-[var(--color-surface)]",
-          disabled && "opacity-50",
-        )}
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="flex items-start gap-3 px-3.5 py-3.5">
+        <div className="min-w-0 flex-1">
+          <div className="mb-2.5 flex items-center gap-2">
+            <span className="text-[11px] font-medium tracking-wide text-[var(--color-muted)] uppercase">
+              Global hotkey
+            </span>
+            {capturing ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-accent-2)]">
+                <RadioButton
+                  size={10}
+                  weight="fill"
+                  className="animate-pulse text-[var(--color-accent)]"
+                />
+                Listening
+              </span>
+            ) : justSet ? (
+              <span className="text-[10px] font-medium text-[var(--color-success)]">
+                Updated
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex min-h-9 flex-wrap items-center gap-1.5">
             {capturing && !labels.length ? (
               <span className="text-[13px] text-[var(--color-muted)]">
-                Press a key combination…
+                Waiting for keys…
               </span>
             ) : labels.length ? (
               labels.map((label, i) => (
-                <span
-                  key={`${label}-${i}`}
-                  className={cn(
-                    "inline-flex h-8 min-w-8 items-center justify-center rounded-[8px] border px-2.5 font-mono text-[12px] font-medium",
-                    capturing
-                      ? "border-[var(--color-accent)]/40 bg-[var(--color-surface)] text-[var(--color-fg)]"
-                      : "border-[var(--color-border)] bg-[var(--color-inset)] text-[var(--color-fg)]",
-                    label === "…" && "opacity-50",
-                  )}
-                >
-                  {label}
+                <span key={`${label}-${i}`} className="inline-flex items-center gap-1.5">
+                  {i > 0 ? (
+                    <span
+                      aria-hidden
+                      className="text-[11px] font-medium text-[var(--color-faint)]"
+                    >
+                      +
+                    </span>
+                  ) : null}
+                  <Keycap
+                    label={label === "…" ? "…" : label}
+                    capturing={capturing}
+                    pending={label === "…"}
+                  />
                 </span>
               ))
             ) : (
@@ -309,64 +425,31 @@ export function HotkeyCapture({
             )}
           </div>
 
-          {capturing ? (
-            <div className="flex shrink-0 gap-1.5">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => stopCapture(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={!draft || draft.endsWith("+…") || !isValidShortcut(draft)}
-                onClick={() => stopCapture(true)}
-              >
-                Set
-              </Button>
-            </div>
-          ) : (
-            <div className="flex shrink-0 gap-1.5">
-              {value ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  icon={X}
-                  disabled={disabled}
-                  title="Clear"
-                  onClick={() => onChange("")}
-                />
-              ) : null}
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                icon={Keyboard}
-                disabled={disabled}
-                onClick={startCapture}
-              >
-                {value ? "Change" : "Record"}
-              </Button>
-            </div>
-          )}
+          <p
+            className={cn(
+              "mt-2.5 text-[11px] leading-relaxed",
+              error
+                ? "text-[var(--color-danger)]"
+                : justSet
+                  ? "text-[var(--color-success)]"
+                  : "text-[var(--color-faint)]",
+            )}
+          >
+            {hint}
+          </p>
         </div>
 
-        <p
+        <div
           className={cn(
-            "mt-2 text-[11px] leading-relaxed",
-            error ? "text-[var(--color-danger)]" : "text-[var(--color-faint)]",
+            "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-[10px] border transition-colors",
+            capturing
+              ? "border-[var(--color-accent)]/35 bg-[var(--color-accent-soft)] text-[var(--color-accent-2)]"
+              : "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] group-hover:text-[var(--color-fg)]",
           )}
+          aria-hidden
         >
-          {error
-            ? error
-            : capturing
-              ? "Hold Ctrl / Alt / Shift, press a key, then Enter or Set. Esc cancels."
-              : "Click Change, then press the keys you want. Works system-wide."}
-        </p>
+          <Keyboard size={16} weight={capturing ? "fill" : "regular"} />
+        </div>
       </div>
     </div>
   );

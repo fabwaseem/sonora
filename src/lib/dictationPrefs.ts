@@ -71,13 +71,17 @@ export interface DictationPrefs {
    * leave on for noisy mics, off for cleaner raw capture.
    */
   browserAudioProcessing: boolean;
-  /** Optional LLM cleanup via local Ollama (final utterance only). */
+  /** Optional LLM cleanup via llama.cpp (final utterance only). */
   llmCleanup: boolean;
   /** Force LLM cleanup when mean token confidence is below threshold. */
   cleanupOnLowConfidence: boolean;
   confidenceThreshold: number;
-  ollamaUrl: string;
-  ollamaModel: string;
+  /**
+   * @deprecated Migrated into `vs.llm.settings` (llama.cpp). Kept for one-time read.
+   */
+  ollamaUrl?: string;
+  /** @deprecated Migrated into `vs.llm.settings`. */
+  ollamaModel?: string;
   /** Inject window-title terms into ASR prompt + cleanup dictionary. */
   contextInjection: boolean;
   /** Learn dictionary corrections from post-inject field edits (Windows UIA). */
@@ -88,7 +92,7 @@ export interface DictationPrefs {
 
 const KEY = "vs.dictation.prefs";
 /** Bump when shipping new premium defaults so older installs adopt them once. */
-const PREFS_VERSION = 3;
+const PREFS_VERSION = 4;
 const VERSION_KEY = "vs.dictation.prefs.version";
 
 export const DEFAULT_DICTATION_PREFS: DictationPrefs = {
@@ -109,22 +113,20 @@ export const DEFAULT_DICTATION_PREFS: DictationPrefs = {
   // Silero-style speech_end ≈ 250ms — don't wait a full second.
   silenceTimeoutSec: 0.25,
   maxSeconds: 60,
-  // Faster than classic 2s; streaming path goes even lower.
   chunkMs: 750,
   ringBufferSec: 5,
   closeToTray: true,
   startWithWindows: false,
   floatingMic: false,
+  // Quality pipeline — always on; not exposed in Settings.
   vadEnabled: true,
   sileroVad: true,
   deepFilterDenoise: false,
   streamingPartials: true,
   browserAudioProcessing: true,
-  llmCleanup: false,
+  llmCleanup: true,
   cleanupOnLowConfidence: true,
   confidenceThreshold: 0.72,
-  ollamaUrl: "http://127.0.0.1:11434",
-  ollamaModel: "qwen2.5:3b",
   contextInjection: true,
   autoLearn: true,
   appLanguageProfiles: [],
@@ -182,7 +184,7 @@ export function readDictationPrefs(): DictationPrefs {
       appLanguageProfiles: profiles,
     };
 
-    // One-shot adopt faster endpointing / decode cadence from v2 pipeline.
+    // One-shot adopt premium defaults when prefs version advances.
     const ver = Number(localStorage.getItem(VERSION_KEY) || "0");
     if (ver < PREFS_VERSION) {
       if (prefs.silenceTimeoutSec >= 0.7) prefs.silenceTimeoutSec = 0.25;
@@ -196,6 +198,31 @@ export function readDictationPrefs(): DictationPrefs {
           prefs.autoLanguageHints = [...DEFAULT_DICTATION_PREFS.autoLanguageHints];
         }
       }
+      if (ver < 4) {
+        // Simplified Settings: bake quality pipeline on permanently.
+        prefs.requireTextFocus = true;
+        prefs.removeFillers = true;
+        prefs.spokenCommands = true;
+        prefs.autoPunctuation = true;
+        prefs.autoCapitalize = true;
+        prefs.vadEnabled = true;
+        prefs.sileroVad = true;
+        prefs.streamingPartials = true;
+        prefs.browserAudioProcessing = true;
+        prefs.contextInjection = true;
+        prefs.autoLearn = true;
+        prefs.lockDetectedLanguage = true;
+        prefs.injectMethod = "auto";
+        prefs.llmCleanup = true;
+        prefs.cleanupOnLowConfidence = true;
+        prefs.confidenceThreshold = 0.72;
+        prefs.silenceTimeoutSec = 0.25;
+        prefs.chunkMs = 750;
+        prefs.ringBufferSec = 5;
+        if (!prefs.autoLanguageHints?.length) {
+          prefs.autoLanguageHints = [...DEFAULT_DICTATION_PREFS.autoLanguageHints];
+        }
+      }
       try {
         localStorage.setItem(VERSION_KEY, String(PREFS_VERSION));
         localStorage.setItem(KEY, JSON.stringify(prefs));
@@ -203,6 +230,31 @@ export function readDictationPrefs(): DictationPrefs {
         /* ignore */
       }
     }
+
+    // Hidden quality knobs stay on even if older storage still has them off.
+    prefs.requireTextFocus = true;
+    prefs.removeFillers = true;
+    prefs.spokenCommands = true;
+    prefs.autoPunctuation = true;
+    prefs.autoCapitalize = true;
+    prefs.vadEnabled = true;
+    prefs.sileroVad = true;
+    prefs.streamingPartials = true;
+    prefs.browserAudioProcessing = true;
+    prefs.contextInjection = true;
+    prefs.autoLearn = true;
+    prefs.lockDetectedLanguage = true;
+    prefs.injectMethod = "auto";
+    prefs.llmCleanup = true;
+    prefs.cleanupOnLowConfidence = true;
+    prefs.confidenceThreshold = 0.72;
+    prefs.silenceTimeoutSec = 0.25;
+    prefs.chunkMs = 750;
+    prefs.ringBufferSec = 5;
+    if (!prefs.autoLanguageHints?.length) {
+      prefs.autoLanguageHints = [...DEFAULT_DICTATION_PREFS.autoLanguageHints];
+    }
+
     return prefs;
   } catch {
     return { ...DEFAULT_DICTATION_PREFS };
@@ -210,8 +262,34 @@ export function readDictationPrefs(): DictationPrefs {
 }
 
 export function writeDictationPrefs(prefs: DictationPrefs): void {
+  const next: DictationPrefs = {
+    ...prefs,
+    // Quality pipeline is not user-configurable anymore.
+    requireTextFocus: true,
+    removeFillers: true,
+    spokenCommands: true,
+    autoPunctuation: true,
+    autoCapitalize: true,
+    vadEnabled: true,
+    sileroVad: true,
+    streamingPartials: true,
+    browserAudioProcessing: true,
+    contextInjection: true,
+    autoLearn: true,
+    lockDetectedLanguage: true,
+    injectMethod: "auto",
+    llmCleanup: true,
+    cleanupOnLowConfidence: true,
+    confidenceThreshold: 0.72,
+    silenceTimeoutSec: 0.25,
+    chunkMs: 750,
+    ringBufferSec: 5,
+    autoLanguageHints: prefs.autoLanguageHints?.length
+      ? prefs.autoLanguageHints
+      : [...DEFAULT_DICTATION_PREFS.autoLanguageHints],
+  };
   try {
-    localStorage.setItem(KEY, JSON.stringify(prefs));
+    localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
     /* ignore */
   }
