@@ -1,29 +1,40 @@
+<img src="assets/brand/logo.svg" alt="Sonora" width="72" />
+
 # Sonora
 
-Windows desktop app by [@fabwaseem](https://github.com/fabwaseem) — **Tauri 2** UI + managed local **Python** backend. Fully offline multi-engine text-to-speech.
+A private, fully offline speech studio for Windows: text-to-speech, speech-to-text and system-wide voice dictation, running on your own machine.
+
+**Website:** [sonora-olive.vercel.app](https://sonora-olive.vercel.app/) · **Download:** [latest release](https://github.com/fabwaseem/sonora-releases/releases/latest)
+
+Built with a **Tauri 2** desktop UI and a managed local **Python** (FastAPI) backend. No cloud account, no uploads.
+
+## Related repositories
+
+- [sonora-web](https://github.com/fabwaseem/sonora-web): the marketing site
+- [sonora-releases](https://github.com/fabwaseem/sonora-releases): signed installers and auto-update feed
 
 ## What it does
 
-- Native chrome + studio UI (TTS, player, speech-to-text with optional speaker labels, custom voices, engines)
-- **Global dictation** — tray + hotkey voice typing into any focused Windows text field
+- Native studio UI: TTS, player, speech-to-text with optional speaker labels, custom voices, engines
+- **Global dictation**: tray + hotkey voice typing into any focused Windows text field
 - **First-run setup** streams live progress while it:
     1. Installs **uv** via winget (no global Python needed)
     2. Uses uv to install a managed **CPython 3.12** into the app folder
     3. Creates `runtime/backend/venv` and a GPU-aware PyTorch wheel
     4. Installs backend requirements
-- **Onboarding** (after setup) lets you pick a TTS engine + STT model, download with progress (or continue in the background), then configure dictation
-- Starts FastAPI (`:8880`) and talks to it from the native UI
+- **Onboarding** lets you pick a TTS engine and STT model, download with progress (or continue in the background), then configure dictation
+- Starts the FastAPI backend (`:8880`) and talks to it from the native UI
 
 The backend is vendored under `runtime/` and packaged into the installer.
 
 ## Requirements
 
 - Windows 10/11 (winget available for first-run setup)
-- Node.js 20+ / pnpm (to build the Tauri UI)
+- Node.js 20+ and pnpm (to build the Tauri UI)
 - Rust toolchain (for `tauri dev` / `tauri build`)
 - NVIDIA driver recommended (CPU works, slower)
 
-No global Python install is required — setup installs uv, then a private Python 3.12 for Sonora only.
+No global Python install is required: setup installs uv, then a private Python 3.12 for Sonora only.
 
 ## Develop
 
@@ -34,15 +45,7 @@ pnpm desktop
 
 First launch opens the setup wizard, then onboarding (models + dictation). When that finishes, the studio UI loads against `http://127.0.0.1:8880`.
 
-## Icons
-
-Brand source: `assets/brand/logo.svg`
-
-```bash
-pnpm icons
-```
-
-Writes Tauri icons under `src-tauri/icons/` plus `public/logo.svg` and `public/favicon.png`.
+Brand source is `assets/brand/logo.svg`; `pnpm icons` regenerates the Tauri icons under `src-tauri/icons/` plus `public/logo.svg` and `public/favicon.png`.
 
 ## Build installer
 
@@ -50,30 +53,24 @@ Writes Tauri icons under `src-tauri/icons/` plus `public/logo.svg` and `public/f
 pnpm desktop:build
 ```
 
-Release builds **compile** the Python backend with Nuitka (native `.pyd`
-modules) so readable sources are not shipped. Requires Visual Studio Build
-Tools. See [docs/BACKEND_PROTECTION.md](docs/BACKEND_PROTECTION.md).
+Release builds compile the Python backend with Nuitka (native `.pyd` modules); this needs Visual Studio Build Tools. See [docs/BACKEND_PROTECTION.md](docs/BACKEND_PROTECTION.md). NSIS output lands under `src-tauri/target/release/bundle/nsis/`.
 
-NSIS output lands under `src-tauri/target/release/bundle/nsis/`.
+For a quick local build without Nuitka:
 
-```bash
-# Local smoke build without Nuitka (ships readable .py — do not publish)
+```powershell
 $env:SONORA_SKIP_PROTECT=1
 pnpm desktop:build
 ```
 
-## Production releases / auto-update
+## Releases and auto-update
 
 ```bash
 pnpm release -- --bump patch --notes "What changed"
 ```
 
-See [docs/RELEASING.md](docs/RELEASING.md). Installers publish to public [`fabwaseem/sonora-releases`](https://github.com/fabwaseem/sonora-releases).
+See [docs/RELEASING.md](docs/RELEASING.md). Installers publish to the public [`fabwaseem/sonora-releases`](https://github.com/fabwaseem/sonora-releases) repo and are signed for the in-app updater. On first launch the runtime is staged into AppData (venv and models stay local and are preserved across app updates).
 
-The installer embeds a **Nuitka-protected** Python backend + built-in voices
-(see [BACKEND_PROTECTION.md](BACKEND_PROTECTION.md)). On first launch the
-runtime is staged into AppData (venv / models stay local and are preserved
-across app updates).
+Updater signing keys are supplied at release time and are not stored in this repository.
 
 ## Layout
 
@@ -160,6 +157,8 @@ Planned studio features (not shown in the sidebar until they ship). Check items 
 - [ ] **Plugin / engine SDK** — document how to add a new TTS/ASR worker
 - [ ] **Accessibility** — screen reader labels, high-contrast, keyboard-first studio
 
-## Credit
+## License
 
-Built by [@fabwaseem](https://github.com/fabwaseem).
+[MIT](LICENSE)
+
+Built by [Waseem Anjum](https://fabwaseem.com).
